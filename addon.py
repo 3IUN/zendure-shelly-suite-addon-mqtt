@@ -214,6 +214,13 @@ def on_mqtt_message(client, userdata, msg):
             st["sn"] = payload["sn"]
         st["ts"] = time.time()
         STATS["reports"] += 1
+        # Hyper: autoModel != 0 (Geraeteautomatik/Meter) ueberstimmt die Grenzen -> auf 0 setzen
+        if device_kind(d) == "hyper" and props.get("autoModel", 0):
+            now = time.time()
+            if now - float(d.get("_autoModelAt", 0)) > 60:
+                d["_autoModelAt"] = now
+                _publish_cmd(d, "properties/write", {"properties": {"autoModel": 0}})
+                log("Hyper %s: autoModel war %s -> auf 0 gesetzt" % (d["name"], props.get("autoModel")))
     except Exception as e:
         log("MQTT message Fehler: %s" % e)
 
@@ -264,20 +271,108 @@ def mqtt_start():
         log("MQTT-Start Fehler: %s" % e)
 
 
-def mqtt_publish_write(d, props):
+# ---- Befehle je Geraetetyp (wie Zendure-HA: Hyper = hemsEP, AIO/Ace = deviceAutomation, Hub, Standard) ----
+# prodkey (lower) -> Typ; laesst sich je Geraet mit "kind" in addon_config.json ueberschreiben
+PROD_KIND = {
+    "gda3tb": "hyper", "b3dxda": "hyper", "ja72u0": "hyper",
+    "73bktv": "hub", "a8yh63": "hub",
+    "ywf7hv": "aio",
+    "8bm93h": "ace",
+}
+MSG_SEQ = [0]
+
+
+def device_kind(d):
+    k = str(d.get("kind") or "").strip().lower()
+    if k:
+        return k
+    pk = str(d.get("prodkey") or "").strip().lower()
+    if pk in PROD_KIND:
+        return PROD_KIND[pk]
+    p = str(d.get("product") or "").lower()
+    for name in ("hyper", "hub", "aio", "ace"):
+        if name in p:
+            return name
+    return "solarflow"
+
+
+def _publish_cmd(d, topic_tail, command):
+    """JSON-Befehl mit Zendure-Envelope (messageId/timestamp/deviceId) auf iot/<prod>/<dev>/<tail>."""
     with LOCK:
         c = MQTT_CLIENT
         connected = MQTT_CONNECTED
     if c is None or not connected:
         return False, "MQTT nicht verbunden"
-    topic = "iot/%s/%s/properties/write" % (d.get("prodkey", ""), d.get("deviceId", ""))
-    sn = state_for(d["name"]).get("sn") or d.get("sn") or ""
-    body = json.dumps({"sn": sn, "properties": props})
+    MSG_SEQ[0] += 1
+    command["messageId"] = MSG_SEQ[0]
+    command["timestamp"] = int(time.time())
+    command["deviceId"] = d.get("deviceId", "")
+    topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), topic_tail)
     try:
-        c.publish(topic, body)
+        c.publish(topic, json.dumps(command))
     except Exception as e:
         return False, str(e)
-    return True, "publiziert: " + topic
+    return True, topic
+
+
+def _limits_props(watts):
+    """zenSDK-Grenzen (wie Zendure-HA _limits): acMode 1 laedt (inputLimit), 2 entlaedt (outputLimit)."""
+    if watts == 0:
+        return {"acMode": 2, "outputLimit": 0, "inputLimit": 0}
+    if watts < 0:
+        return {"acMode": 1, "outputLimit": 0, "inputLimit": -watts}
+    return {"acMode": 2, "outputLimit": watts, "inputLimit": 0}
+
+
+def mqtt_send_power(d, watts):
+    """Setzpunkt (W, + entladen / - laden) in den geraetespezifischen MQTT-Befehl uebersetzen."""
+    kind = device_kind(d)
+    if kind == "hyper":
+        # hemsEP zaehlt nur hinter hemsState 1: einmal heben, dann SoC-Grenzen einmal schreiben
+        if not d.get("_hemsUp"):
+            d["_hemsUp"] = True
+            _publish_cmd(d, "properties/write", {"properties": {"hemsState": 1}})
+            st = state_for(d["name"]).get("props", {})
+            lim = {}
+            if st.get("socSet") is not None:
+                lim["socSet"] = st["socSet"]
+            if st.get("minSoc") is not None:
+                lim["minSoc"] = st["minSoc"]
+            if lim:
+                _publish_cmd(d, "properties/write", {"properties": lim})
+            log("Hyper %s: hemsState=1 gesetzt" % d["name"])
+        if watts < 0:
+            args = {"outputPower": 0, "chargePower": -watts, "freq": 0, "mode": 9, "chargeMode": 3}
+        else:
+            args = {"outputPower": watts, "chargePower": 0, "freq": 0, "mode": 9}
+        return _publish_cmd(d, "function/invoke", {"function": "hemsEP", "arguments": args})
+    if kind in ("aio", "ace", "legacy"):
+        val = {"chargingType": 1 if watts < 0 else 0, "chargingPower": max(0, -watts),
+               "freq": 0, "outPower": max(0, watts)}
+        return _publish_cmd(d, "function/invoke", {
+            "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
+            "arguments": [{"autoModelProgram": 2, "autoModelValue": val, "msgType": 1, "autoModel": 8}]})
+    if kind == "hub":
+        # Hub 1200/2000: deviceAutomation mit Zahl; laden nur ueber angeschlossenes ACE (hier nicht) -> 0
+        val = max(0, watts)
+        return _publish_cmd(d, "function/invoke", {
+            "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
+            "arguments": [{"autoModelProgram": 2, "autoModelValue": val, "msgType": 1, "autoModel": 8}]})
+    # Standard (SolarFlow 800/2400 u. a. ueber MQTT): properties/write wie zenSDK
+    return _publish_cmd(d, "properties/write", {"properties": _limits_props(watts)})
+
+
+def mqtt_publish_write(d, props):
+    """zenSDK-Write ({acMode/outputLimit/inputLimit/...}) -> geraetespezifischer MQTT-Befehl."""
+    if any(k in props for k in ("acMode", "outputLimit", "inputLimit")):
+        ac = int(props.get("acMode", 1) or 0)
+        if ac == 2:
+            watts = int(props.get("outputLimit", 0) or 0)
+        else:
+            watts = -int(props.get("inputLimit", 0) or 0)
+        return mqtt_send_power(d, watts)
+    # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
+    return _publish_cmd(d, "properties/write", {"properties": props})
 
 
 # --------------------------------------------------------------------------- #
