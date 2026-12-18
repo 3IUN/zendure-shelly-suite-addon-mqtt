@@ -27,7 +27,7 @@ Enthalten:
 ### Linux / Raspberry Pi
 
 ```bash
-git clone https://github.com/<dein-account>/zendure-addon-mqtt.git
+git clone https://github.com/3IUN/zendure-shelly-suite-addon-mqtt.git
 cd zendure-addon-mqtt
 ./install.sh            # holt sich am Anfang sudo
 ```
