@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Zendure MQTT Add-on für die Surfer-Suite.
+
+Bestandteile
+------------
+* Web-UI  (Standard-Port 8790): Einrichtungsassistent beim Erststart,
+  danach Konfigurator (Geräte, dryRun-Schalter, Broker).
+* zenSDK-HTTP-Fassade (Standard-Port 8090): macht aus jedem MQTT-Gerät ein
+  normales "Zendure"-Gerät, das der Controller per HTTP ansprechen kann:
+      GET  http://<host>:8090/<name>/properties/report
+      POST http://<host>:8090/<name>/properties/write
+* MQTT-Bridge (paho-mqtt) zum lokalen Mosquitto.
+  Topics (wie bei Zendure):  /<prodkey>/<deviceId>/properties/report
+                             iot/<prodkey>/<deviceId>/properties/write
+
+Konfiguration: addon_config.json neben diesem Script (nicht ins Repo!).
+"""
+import base64
+import hashlib
+import json
+import os
+import platform
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
+WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
+IS_WIN = platform.system().lower().startswith("win")
+
+DEFAULT_CONFIG = {
+    "setup_done": False,
+    "ui_port": 8790,
+    "bridge_port": 8090,
+    "zendure": {"apptoken": ""},
+    "broker": {"host": "127.0.0.1", "port": 1883, "user": "", "password": "", "configured": False},
+    "devices": [],
+}
+
+CONFIG = {}
+LOGS = []
+LOG_MAX = 600
+STATE = {}            # name -> {"sn": str, "props": dict, "ts": float}
+STATS = {"writes": 0, "dryrun_writes": 0, "reports": 0}
+
+try:
+    import paho.mqtt.client as mqtt
+except Exception:  # paho-mqtt fehlt -> Wizard installiert es
+    mqtt = None
+
+LOCK = threading.Lock()
+SF_HAKEY = "C*dafwArEOXK"
+
+
+# --------------------------------------------------------------------------- #
+#  Log / Config
+# --------------------------------------------------------------------------- #
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + str(msg)
+    LOGS.append(line)
+    if len(LOGS) > LOG_MAX:
+        del LOGS[: len(LOGS) - LOG_MAX]
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+
+
+def load_config():
+    global CONFIG
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k in ("setup_done", "ui_port", "bridge_port"):
+            if k in data:
+                cfg[k] = data[k]
+        for k in ("zendure", "broker"):
+            if isinstance(data.get(k), dict):
+                cfg[k].update(data[k])
+        if isinstance(data.get("devices"), list):
+            cfg["devices"] = data["devices"]
+    except (OSError, ValueError):
+        pass
+    CONFIG = cfg
+
+
+def save_config():
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(CONFIG, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, CONFIG_FILE)
+
+
+def find_device(name):
+    for d in CONFIG.get("devices", []):
+        if d.get("name") == name:
+            return d
+    return None
+
+
+def device_by_topic(prod, dev):
+    for d in CONFIG.get("devices", []):
+        if d.get("prodkey") == prod and d.get("deviceId") == dev:
+            return d
+    return None
+
+
+def state_for(name):
+    return STATE.setdefault(name, {"sn": "", "props": {}, "ts": 0.0})
+
+
+# --------------------------------------------------------------------------- #
+#  Cloud (wie Zendure-HA: apptoken = base64(api_url + "." + appKey))
+# --------------------------------------------------------------------------- #
+def cloud_device_list(apptoken):
+    raw = base64.b64decode(apptoken).decode("utf-8")
+    api_url, app_key = raw.rsplit(".", 1)
+    ts = int(time.time())
+    nonce = str(random.randint(10000, 99999))
+    sign_params = {"appKey": app_key, "timestamp": ts, "nonce": nonce}
+    body_str = "".join("%s%s" % (k, v) for k, v in sorted(sign_params.items()))
+    sign = hashlib.sha1((SF_HAKEY + body_str + SF_HAKEY).encode()).hexdigest().upper()
+    headers = {
+        "Content-Type": "application/json",
+        "timestamp": str(ts),
+        "nonce": nonce,
+        "clientid": "zenHa",
+        "sign": sign,
+    }
+    req = Request(
+        api_url.rstrip("/") + "/api/ha/deviceList",
+        data=json.dumps({"appKey": app_key}).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if data.get("code") != 200 or not data.get("success"):
+        raise RuntimeError("Cloud: %s" % (data.get("msg") or data.get("code")))
+    result = data.get("data") or {}
+    return result.get("deviceList") or [], result.get("mqtt") or {}
+
+
+# --------------------------------------------------------------------------- #
+#  MQTT
+# --------------------------------------------------------------------------- #
+MQTT_CLIENT = None
+MQTT_CONNECTED = False
+
+
+def _rc_value(rc):
+    v = getattr(rc, "value", rc)
+    try:
+        return int(v)
+    except Exception:
+        return -1
+
+
+def on_mqtt_connect(client, userdata, flags, rc, *args):
+    global MQTT_CONNECTED
+    if _rc_value(rc) == 0:
+        MQTT_CONNECTED = True
+        log("MQTT verbunden: %s:%s" % (CONFIG["broker"]["host"], CONFIG["broker"]["port"]))
+        try:
+            client.subscribe("#", 0)
+        except Exception as e:
+            log("MQTT subscribe: %s" % e)
+    else:
+        log("MQTT connect fehlgeschlagen (rc=%s)" % (rc,))
+
+
+def on_mqtt_disconnect(client, userdata, *args):
+    global MQTT_CONNECTED
+    MQTT_CONNECTED = False
+    code = 0
+    for a in args:
+        if isinstance(a, int) or hasattr(a, "value"):
+            code = _rc_value(a)
+    if code != 0:
+        log("MQTT getrennt (rc=%s) - Reconnect laeuft" % code)
+
+
+def on_mqtt_message(client, userdata, msg):
+    try:
+        topic = msg.topic
+        parts = topic.lstrip("/").split("/", 3)
+        if len(parts) < 4:
+            return
+        prod, dev, sub = parts[0], parts[1], parts[2] + "/" + parts[3]
+        if sub not in ("properties/report", "properties/read/reply"):
+            return
+        d = device_by_topic(prod, dev)
+        if not d:
+            return
+        payload = json.loads(msg.payload.decode("utf-8", "replace"))
+        if not isinstance(payload, dict):
+            return
+        props = payload.get("properties")
+        if not isinstance(props, dict):
+            return
+        st = state_for(d["name"])
+        st["props"].update(props)
+        if payload.get("sn"):
+            st["sn"] = payload["sn"]
+        st["ts"] = time.time()
+        STATS["reports"] += 1
+    except Exception as e:
+        log("MQTT message Fehler: %s" % e)
+
+
+def mqtt_stop():
+    global MQTT_CLIENT, MQTT_CONNECTED
+    with LOCK:
+        c = MQTT_CLIENT
+        MQTT_CLIENT = None
+        MQTT_CONNECTED = False
+    if c is not None:
+        try:
+            c.loop_stop()
+            c.disconnect()
+        except Exception:
+            pass
+
+
+def mqtt_start():
+    global MQTT_CLIENT
+    mqtt_stop()
+    if mqtt is None:
+        log("paho-mqtt fehlt - MQTT-Client nicht gestartet")
+        return
+    b = CONFIG["broker"]
+    if not b.get("host"):
+        return
+    try:
+        try:
+            api_ver = getattr(mqtt, "CallbackAPIVersion", None)
+            if api_ver is not None:
+                c = mqtt.Client(api_ver.VERSION2, client_id="zendure-addon-%04x" % random.getrandbits(16))
+            else:
+                c = mqtt.Client(client_id="zendure-addon-%04x" % random.getrandbits(16))
+        except TypeError:
+            c = mqtt.Client()
+        if b.get("user"):
+            c.username_pw_set(b["user"], b.get("password") or None)
+        c.on_connect = on_mqtt_connect
+        c.on_message = on_mqtt_message
+        c.on_disconnect = on_mqtt_disconnect
+        c.connect_async(b["host"], int(b["port"]), keepalive=30)
+        c.loop_start()
+        with LOCK:
+            MQTT_CLIENT = c
+        log("MQTT-Client gestartet -> %s:%s" % (b["host"], b["port"]))
+    except Exception as e:
+        log("MQTT-Start Fehler: %s" % e)
+
+
+def mqtt_publish_write(d, props):
+    with LOCK:
+        c = MQTT_CLIENT
+        connected = MQTT_CONNECTED
+    if c is None or not connected:
+        return False, "MQTT nicht verbunden"
+    topic = "iot/%s/%s/properties/write" % (d.get("prodkey", ""), d.get("deviceId", ""))
+    sn = state_for(d["name"]).get("sn") or d.get("sn") or ""
+    body = json.dumps({"sn": sn, "properties": props})
+    try:
+        c.publish(topic, body)
+    except Exception as e:
+        return False, str(e)
+    return True, "publiziert: " + topic
+
+
+# --------------------------------------------------------------------------- #
+#  zenSDK-HTTP-Fassade (Port 8090)
+# --------------------------------------------------------------------------- #
+class FacadeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, obj):
+        b = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].strip("/")
+        parts = path.split("/")
+        if path == "" or path == "list":
+            devs = [{"name": d["name"], "label": d.get("label", ""), "dryRun": bool(d.get("dryRun", True))}
+                    for d in CONFIG.get("devices", [])]
+            return self._send(200, {"devices": devs})
+        name = parts[0]
+        d = find_device(name)
+        if not d:
+            return self._send(404, {"error": "unknown device", "name": name})
+        if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
+            st = state_for(name)
+            if not st["props"]:
+                return self._send(503, {"error": "no report yet"})
+            return self._send(200, {"sn": st["sn"] or d.get("sn", ""), "properties": st["props"]})
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0].strip("/")
+        parts = path.split("/")
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            body = {}
+        if len(parts) == 3 and parts[1] == "properties" and parts[2] == "write":
+            d = find_device(parts[0])
+            if not d:
+                return self._send(404, {"error": "unknown device"})
+            props = body.get("properties") if isinstance(body, dict) else None
+            if not isinstance(props, dict):
+                return self._send(400, {"error": "properties fehlen"})
+            if d.get("dryRun", True):
+                STATS["dryrun_writes"] += 1
+                log("[DRYRUN] %s write %s" % (d["name"], json.dumps(props, ensure_ascii=False)))
+                return self._send(200, {"success": True, "dryRun": True})
+            ok, info = mqtt_publish_write(d, props)
+            STATS["writes"] += 1 if ok else 0
+            log("WRITE %s %s -> %s" % (d["name"], json.dumps(props, ensure_ascii=False), info))
+            return self._send(200 if ok else 502, {"success": ok, "info": info})
+        return self._send(404, {"error": "not found"})
+
+
+# --------------------------------------------------------------------------- #
+#  System / Suite
+# --------------------------------------------------------------------------- #
+def suite_dir():
+    cands = [os.environ.get("ZENDURE_SUITE_DIR"),
+             os.path.join(os.path.expanduser("~"), "zendure"),
+             "/opt/zendure"]
+    for c in cands:
+        if c and os.path.isdir(os.path.join(c, "zendash_watch_API_ZenSDK")):
+            return c
+    return None
+
+
+def suite_check():
+    d = suite_dir()
+    if not d:
+        return {"installed": False, "dir": ""}
+    ver = ""
+    try:
+        with open(os.path.join(d, "install.json"), "r", encoding="utf-8") as f:
+            ver = json.load(f).get("version", "")
+    except Exception:
+        pass
+    return {"installed": True, "dir": d, "version": ver}
+
+
+def run_cmd(cmd, timeout=600, cwd=None):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+                           cwd=cwd, text=True, errors="replace")
+        return p.returncode, (p.stdout or "").strip()
+    except FileNotFoundError:
+        return 127, "Befehl nicht gefunden: %s" % (cmd[0] if isinstance(cmd, (list, tuple)) else cmd)
+    except Exception as e:
+        return 1, str(e)
+
+
+HELPER = "/usr/local/sbin/zendure-addon-helper"
+
+
+def priv_cmd(args):
+    """Befehl mit root-Rechten: direkt (root), ueber sudo-Helper (Linux) oder ohne."""
+    if IS_WIN:
+        return list(args)
+    if os.geteuid() == 0:
+        return list(args)
+    if os.path.exists(HELPER):
+        return ["sudo", "-n", HELPER] + list(args)
+    return None
+
+
+def sys_checks():
+    items = []
+    items.append({"id": "python", "name": "Python 3", "ok": sys.version_info >= (3, 8),
+                  "detail": platform.python_version()})
+    items.append({"id": "paho", "name": "paho-mqtt", "ok": mqtt is not None,
+                  "detail": "installiert" if mqtt is not None else "fehlt"})
+    mq = shutil.which("mosquitto")
+    if IS_WIN and not mq:
+        for p in (r"C:\Program Files\mosquitto\mosquitto.exe", r"C:\Program Files (x86)\mosquitto\mosquitto.exe"):
+            if os.path.exists(p):
+                mq = p
+                break
+    items.append({"id": "mosquitto", "name": "Mosquitto (Broker)", "ok": bool(mq), "detail": mq or "fehlt"})
+    running = False
+    if IS_WIN:
+        rc, out = run_cmd(["sc", "query", "mosquitto"], timeout=10)
+        running = "RUNNING" in (out or "").upper()
+    else:
+        rc, out = run_cmd(["systemctl", "is-active", "mosquitto"], timeout=10)
+        running = out.strip() == "active"
+    items.append({"id": "mosquitto_running", "name": "Mosquitto läuft", "ok": running,
+                  "detail": "aktiv" if running else "nicht aktiv"})
+    items.append({"id": "git", "name": "git", "ok": bool(shutil.which("git")), "detail": shutil.which("git") or "fehlt"})
+    s = suite_check()
+    items.append({"id": "suite", "name": "Surfer-Suite", "ok": s["installed"],
+                  "detail": (s["dir"] + " (v" + str(s.get("version", "?")) + ")") if s["installed"] else "fehlt"})
+    return items
+
+
+def suite_fetch():
+    """Surfer-Suite von GitHub holen (shelly_script -> ~/zendure)."""
+    if suite_check()["installed"]:
+        return True, "Suite ist schon da: " + suite_dir()
+    target = os.environ.get("ZENDURE_SUITE_DIR") or os.path.join(os.path.expanduser("~"), "zendure")
+    tmp = tempfile.mkdtemp(prefix="zendure-suite-")
+    try:
+        if shutil.which("git"):
+            rc, out = run_cmd(["git", "clone", "--depth", "1",
+                               "https://github.com/surfer1264/Zendure-Stuff.git", tmp], timeout=300)
+            if rc != 0:
+                return False, "git clone fehlgeschlagen:\n" + out[-2000:]
+            src = os.path.join(tmp, "shelly_script")
+            if not os.path.isdir(src):
+                return False, "shelly_script/ nicht im Repo gefunden"
+        else:
+            # Fallback: ZIP
+            import zipfile
+            z = os.path.join(tmp, "suite.zip")
+            with urlopen("https://codeload.github.com/surfer1264/Zendure-Stuff/zip/refs/heads/main", timeout=120) as r, open(z, "wb") as f:
+                f.write(r.read())
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(tmp)
+            src = None
+            for root, dirs, files in os.walk(tmp):
+                if os.path.basename(root) == "shelly_script":
+                    src = root
+                    break
+            if not src:
+                return False, "shelly_script/ nicht im ZIP gefunden"
+        shutil.copytree(src, target, dirs_exist_ok=True)
+        log("Surfer-Suite nach %s kopiert" % target)
+        return True, "Surfer-Suite geholt: " + target
+    except Exception as e:
+        return False, "Fehler: %s" % e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def suite_install_system():
+    """Systemabhaengigkeiten der Suite (Python-Pakete)."""
+    if IS_WIN:
+        return True, "(Windows) Python-Pakete prueft der Configurator beim Start"
+    return sys_install(["paho", "suite"])
+
+
+def sys_install(ids):
+    """Fehlende Systempakete installieren (braucht Rechte)."""
+    outs = []
+    if IS_WIN:
+        # Windows: winget fuer Mosquitto, pip fuer paho
+        if "paho" in ids:
+            rc, out = run_cmd([sys.executable, "-m", "pip", "install", "--user", "paho-mqtt"], timeout=300)
+            outs.append(out[-800:])
+        if "mosquitto" in ids or "mosquitto_running" in ids:
+            rc, out = run_cmd(["winget", "install", "-e", "--id", "EclipseFoundation.Mosquitto",
+                               "--accept-package-agreements", "--accept-source-agreements"], timeout=600)
+            outs.append(out[-800:])
+        return True, "\n".join(outs)
+    if "paho" in ids:
+        cmd = priv_cmd(["install-paho"])
+        if cmd is None:
+            return False, "keine root-Rechte (install.sh mit sudo starten)"
+        rc, out = run_cmd(cmd, timeout=300)
+        outs.append(out[-800:])
+    if "mosquitto" in ids or "mosquitto_running" in ids:
+        cmd = priv_cmd(["install-mosquitto"])
+        if cmd is None:
+            return False, "keine root-Rechte (install.sh mit sudo starten)"
+        rc, out = run_cmd(cmd, timeout=600)
+        outs.append(out[-800:])
+    if "suite" in ids:
+        # pip-Pakete der Suite (grob): nur Hinweis
+        outs.append("(Suite-Python-Pakete: siehe Surfer-Installer)")
+    return True, "\n".join(o for o in outs if o)
+
+
+# --------------------------------------------------------------------------- #
+#  Broker einrichten (Mosquitto)
+# --------------------------------------------------------------------------- #
+def device_password(device_id):
+    return hashlib.md5(device_id.encode("utf-8")).hexdigest().upper()[8:24]
+
+
+def broker_setup(port=1883):
+    """Mosquitto-Konfig + Passwoerter schreiben und Dienst neu starten."""
+    devices = [d for d in CONFIG.get("devices", []) if d.get("deviceId")]
+    pw_lines = []
+    for d in devices:
+        pw_lines.append([str(d["deviceId"]), device_password(str(d["deviceId"]))])
+    conf_text = (
+        "# zendure-addon-mqtt (automatisch erzeugt)\n"
+        "listener %d 0.0.0.0\n"
+        "allow_anonymous true\n"
+        "password_file %s\n"
+    )
+    if IS_WIN:
+        base = r"C:\Program Files\mosquitto"
+        if not os.path.isdir(base):
+            base = r"C:\Program Files (x86)\mosquitto"
+        passwd = os.path.join(base, "zendure-addon.passwd")
+        conf = os.path.join(base, "zendure-addon.conf")
+        inc = os.path.join(base, "mosquitto.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write(conf_text % (port, passwd))
+        try:
+            with open(inc, "r", encoding="utf-8", errors="replace") as f:
+                main = f.read()
+        except OSError:
+            main = ""
+        if "zendure-addon.conf" not in main:
+            with open(inc, "a", encoding="utf-8") as f:
+                f.write("\ninclude_dir " + base + "\ninclude zendure-addon.conf\n")
+        mpw = os.path.join(base, "mosquitto_passwd.exe")
+        for i, (u, p) in enumerate(pw_lines):
+            args = [mpw, "-b"] + (["-c"] if i == 0 else []) + [passwd, u, p]
+            rc, out = run_cmd(args, timeout=30)
+        rc, out = run_cmd(["powershell", "-NoProfile", "-Command", "Restart-Service mosquitto"], timeout=60)
+        CONFIG["broker"]["configured"] = True
+        CONFIG["broker"]["port"] = int(port)
+        save_config()
+        return True, (out or "Mosquitto neu gestartet")[-800:]
+    # Linux
+    passwd = os.path.join(tempfile.gettempdir(), "zendure-addon.passwd")
+    try:
+        os.unlink(passwd)
+    except OSError:
+        pass
+    for i, (u, p) in enumerate(pw_lines):
+        args = ["mosquitto_passwd", "-b"] + (["-c"] if i == 0 else []) + [passwd, u, p]
+        rc, out = run_cmd(args, timeout=30)
+        if rc != 0:
+            # mosquitto_passwd fehlt -> mit Python erzeugen (Format user:hash, sha512-crypt)
+            log("mosquitto_passwd nicht verfuegbar: %s" % out)
+    conf = os.path.join(tempfile.gettempdir(), "zendure-addon.conf")
+    with open(conf, "w", encoding="utf-8") as f:
+        f.write(conf_text % (port, "/etc/mosquitto/zendure-addon.passwd"))
+    cmd = priv_cmd(["broker-apply", conf, passwd])
+    if cmd is None:
+        return False, "keine root-Rechte (install.sh mit sudo starten)"
+    rc, out = run_cmd(cmd, timeout=120)
+    if rc != 0:
+        return False, (out or "broker-apply fehlgeschlagen")[-800:]
+    CONFIG["broker"]["configured"] = True
+    CONFIG["broker"]["port"] = int(port)
+    save_config()
+    return True, (out or "Mosquitto konfiguriert")[-800:]
+
+
+# --------------------------------------------------------------------------- #
+#  Web-UI (Port 8790)
+# --------------------------------------------------------------------------- #
+class UIHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _html(self, text):
+        b = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].strip("/")
+        if path == "" or path == "wizard":
+            try:
+                with open(WIZARD_FILE, "r", encoding="utf-8") as f:
+                    return self._html(f.read())
+            except OSError:
+                return self._html("<h1>wizard.html fehlt</h1>")
+        if path == "api/bootstrap":
+            cfg = json.loads(json.dumps(CONFIG))
+            tok = cfg["zendure"].get("apptoken", "")
+            cfg["zendure"] = {"apptoken_set": bool(tok)}
+            return self._json(200, {"setup_done": CONFIG.get("setup_done", False), "config": cfg,
+                                    "chef": os.path.expanduser("~")})
+        if path == "api/checks":
+            return self._json(200, {"checks": sys_checks(), "suite": suite_check(),
+                                    "platform": platform.system()})
+        if path == "api/log":
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            n = 0
+            m = re.search(r"since=(\d+)", q)
+            if m:
+                n = int(m.group(1))
+            return self._json(200, {"lines": LOGS[n:], "next": len(LOGS)})
+        if path == "api/status":
+            devs = []
+            for d in CONFIG.get("devices", []):
+                st = state_for(d["name"])
+                devs.append({"name": d["name"], "label": d.get("label", ""),
+                             "dryRun": bool(d.get("dryRun", True)),
+                             "report_age": (round(time.time() - st["ts"]) if st["ts"] else None),
+                             "soc": st["props"].get("electricLevel"),
+                             "ts": st["ts"]})
+            return self._json(200, {"devices": devs, "mqtt": MQTT_CONNECTED, "stats": STATS})
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0].strip("/")
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            body = {}
+        try:
+            if path == "api/suite/fetch":
+                ok, msg = suite_fetch()
+                return self._json(200, {"ok": ok, "message": msg})
+            if path == "api/system/install":
+                ids = body.get("ids") or []
+                ok, msg = sys_install(ids)
+                return self._json(200, {"ok": ok, "message": msg})
+            if path == "api/cloud/fetch":
+                tok = (body.get("apptoken") or "").strip()
+                if not tok:
+                    return self._json(400, {"ok": False, "error": "Token fehlt"})
+                devs, mq = cloud_device_list(tok)
+                CONFIG["zendure"]["apptoken"] = tok
+                save_config()
+                out = []
+                for dv in devs:
+                    out.append({
+                        "sn": dv.get("snNumber", ""),
+                        "product": dv.get("product", ""),
+                        "deviceId": dv.get("deviceKey", "") or dv.get("deviceId", ""),
+                        "prodkey": dv.get("productKey", ""),
+                        "ip": dv.get("ip", ""),
+                    })
+                return self._json(200, {"ok": True, "devices": out,
+                                        "mqtt": {"url": mq.get("url", ""), "user": mq.get("username", "")}})
+            if path == "api/devices":
+                devs = body.get("devices")
+                if not isinstance(devs, list):
+                    return self._json(400, {"ok": False, "error": "devices fehlt"})
+                clean = []
+                for d in devs:
+                    clean.append({
+                        "name": d.get("name") or d.get("deviceId", "dev"),
+                        "label": d.get("label", ""),
+                        "sn": d.get("sn", ""),
+                        "product": d.get("product", ""),
+                        "deviceId": d.get("deviceId", ""),
+                        "prodkey": d.get("prodkey", ""),
+                        "dryRun": bool(d.get("dryRun", True)),
+                    })
+                CONFIG["devices"] = clean
+                save_config()
+                return self._json(200, {"ok": True, "count": len(clean)})
+            if path == "api/broker/setup":
+                ok, msg = broker_setup(int(body.get("port", 1883)))
+                return self._json(200, {"ok": ok, "message": msg})
+            if path == "api/finish":
+                CONFIG["setup_done"] = True
+                save_config()
+                mqtt_start()
+                return self._json(200, {"ok": True})
+            if path == "api/dryrun":
+                name = body.get("name")
+                if name:
+                    d = find_device(name)
+                    if d:
+                        d["dryRun"] = bool(body.get("dryRun", True))
+                else:
+                    val = bool(body.get("dryRun", True))
+                    for d in CONFIG.get("devices", []):
+                        d["dryRun"] = val
+                save_config()
+                return self._json(200, {"ok": True})
+            if path == "api/configurator/start":
+                sd = suite_dir()
+                if not sd:
+                    return self._json(200, {"ok": False, "error": "Suite nicht gefunden"})
+                helper = os.path.join(sd, "Multiconfigurator", "local_helper", "zendure_local_helper.py")
+                if not os.path.isfile(helper):
+                    return self._json(200, {"ok": False, "error": "zendure_local_helper.py fehlt"})
+                try:
+                    subprocess.Popen([sys.executable, helper], cwd=os.path.dirname(helper),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception as e:
+                    return self._json(200, {"ok": False, "error": str(e)})
+                return self._json(200, {"ok": True, "url": "http://127.0.0.1:8787/"})
+        except Exception as e:
+            log("API %s Fehler: %s" % (path, e))
+            return self._json(500, {"ok": False, "error": str(e)})
+        return self._json(404, {"error": "not found"})
+
+
+# --------------------------------------------------------------------------- #
+#  main
+# --------------------------------------------------------------------------- #
+def serve(port, handler):
+    srv = ThreadingHTTPServer(("0.0.0.0", int(port)), handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def main():
+    load_config()
+    # Ports aus Config/Env
+    ui_port = int(os.environ.get("ADDON_UI_PORT") or CONFIG.get("ui_port") or 8790)
+    br_port = int(os.environ.get("ADDON_BRIDGE_PORT") or CONFIG.get("bridge_port") or 8090)
+    log("Zendure MQTT Add-on startet (UI %d, Bridge %d)" % (ui_port, br_port))
+    serve(br_port, FacadeHandler)
+    if mqtt is not None and CONFIG.get("devices"):
+        mqtt_start()
+    else:
+        log("MQTT noch nicht gestartet (keine Geraete / paho fehlt)")
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", ui_port), UIHandler)
+        srv.daemon_threads = True
+        print("Einrichtung: http://<host>:%d/  (Bridge: Port %d)" % (ui_port, br_port), flush=True)
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

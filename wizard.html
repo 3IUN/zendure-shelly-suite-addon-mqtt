@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zendure MQTT Add-on</title>
+<style>
+  :root { --bg:#0f1720; --card:#18222e; --line:#26333f; --fg:#e7eef5; --mut:#8ea3b5;
+          --ok:#39d98a; --bad:#f07178; --acc:#4aa8ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--mut); margin-bottom: 18px; }
+  .steps { display:flex; gap:6px; flex-wrap: wrap; margin-bottom: 18px; }
+  .steps span { padding: 4px 10px; border-radius: 999px; background: var(--card);
+                border:1px solid var(--line); color: var(--mut); font-size: 12px; }
+  .steps span.on { color:#fff; background:#1f4a72; border-color:#2f6ea6; }
+  .steps span.done { color: var(--ok); border-color: #245c40; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 12px;
+          padding: 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 17px; margin: 0 0 8px; }
+  .card p { color: var(--mut); margin: 6px 0 12px; }
+  .row { display:flex; gap:10px; flex-wrap: wrap; align-items:center; }
+  button { background: var(--acc); border: 0; color: #062033; font-weight: 600;
+           padding: 9px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+  button.sec { background: #2b3b4d; color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text], input[type=password], input[type=number] {
+     background:#0d151d; border:1px solid var(--line); color:var(--fg);
+     padding:8px 10px; border-radius:8px; font-size:14px; min-width: 260px; }
+  table { width:100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color: var(--mut); font-weight: 500; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .mut { color: var(--mut); }
+  pre#logbox { background:#0a1117; border:1px solid var(--line); border-radius:8px;
+               padding:10px; height: 150px; overflow:auto; font-size:12px; color:#b8c9d9; white-space: pre-wrap; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .msg { margin-top:10px; white-space: pre-wrap; font-size: 13px; }
+  label.chk { display:flex; align-items:center; gap:6px; color:var(--fg); }
+  .hidden { display:none; }
+  .pill { padding:2px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+  .pill.on { color:#062033; background: var(--ok); border-color: transparent; font-weight:600; }
+  .pill.off { color: var(--mut); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Zendure MQTT Add-on</h1>
+  <div class="sub" id="subtitle">Einrichtung — MQTT-Geräte für die Surfer-Suite</div>
+
+  <div class="steps" id="steps">
+    <span data-s="1">1 Surfer-Suite</span>
+    <span data-s="2">2 System</span>
+    <span data-s="3">3 Cloud / Geräte</span>
+    <span data-s="4">4 Mosquitto</span>
+    <span data-s="5">5 Fertig</span>
+  </div>
+
+  <!-- Schritt 1 -->
+  <div class="card step" id="step1">
+    <h2>Surfer-Suite</h2>
+    <p>Die Suite (Dashboard-Proxy, Configurator, Zeitplan) muss vorhanden sein.</p>
+    <div id="suiteState" class="msg">prüfe …</div>
+    <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="loadChecks()">Prüfen</button>
+      <button id="btnSuiteFetch" onclick="fetchSuite()">Surfer-Suite holen</button>
+      <button onclick="goto(2)">Weiter</button>
+    </div>
+    <div class="msg" id="suiteMsg"></div>
+  </div>
+
+  <!-- Schritt 2 -->
+  <div class="card step" id="step2">
+    <h2>System-Check</h2>
+    <p>Was ist installiert? Fehlendes (Mosquitto, paho-mqtt) kann der Assistent holen.</p>
+    <div id="sysList"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="loadChecks()">Prüfen</button>
+      <button id="btnInstall" onclick="installMissing()">Fehlendes installieren</button>
+      <button onclick="goto(3)">Weiter</button>
+    </div>
+    <div class="msg" id="sysMsg"></div>
+  </div>
+
+  <!-- Schritt 3 -->
+  <div class="card step" id="step3">
+    <h2>Daten von der Cloud holen</h2>
+    <p>Zendure-Token („Api-Key"/apptoken, wie in der HA-Integration) eingeben …
+       die Geräteliste kommt aus dem Zendure-Konto.</p>
+    <div class="row">
+      <input type="password" id="apptoken" placeholder="apptoken (base64)">
+      <button onclick="fetchCloud()">Daten holen</button>
+    </div>
+    <div class="msg" id="cloudMsg"></div>
+    <div id="devBox" class="hidden">
+      <table>
+        <thead><tr><th>Add</th><th>Name (URL)</th><th>Label</th><th>Gerät (SN)</th><th>dryRun</th></tr></thead>
+        <tbody id="devRows"></tbody>
+      </table>
+      <div class="row" style="margin-top:12px">
+        <button onclick="saveDevices()">Geräte übernehmen</button>
+        <button class="sec" onclick="goto(4)">Weiter</button>
+      </div>
+      <div class="msg" id="devMsg"></div>
+    </div>
+  </div>
+
+  <!-- Schritt 4 -->
+  <div class="card step" id="step4">
+    <h2>Mosquitto einrichten</h2>
+    <p>Der lokale Broker bekommt einen Listener und je Gerät einen Zugang
+       (User = Device-ID, Passwort wird automatisch aus der ID erzeugt).</p>
+    <div class="row">
+      <label>Port <input type="number" id="brokerPort" value="1883" style="min-width:90px;width:100px"></label>
+      <button onclick="setupBroker()">Mosquitto einrichten</button>
+    </div>
+    <div class="msg" id="brokerMsg"></div>
+    <div class="row" style="margin-top:12px"><button class="sec" onclick="goto(5)">Weiter</button></div>
+  </div>
+
+  <!-- Schritt 5 -->
+  <div class="card step" id="step5">
+    <h2>Fertig</h2>
+    <div id="finishBox"></div>
+    <div class="row" style="margin-top:12px">
+      <button onclick="startConfigurator()">Surfer Multiconfigurator starten</button>
+      <button onclick="finishSetup()">Fertig — Add-on aktivieren</button>
+    </div>
+    <div class="msg" id="finishMsg"></div>
+  </div>
+
+  <!-- Konfigurator-Ansicht (nach der Einrichtung) -->
+  <div class="card hidden" id="configView">
+    <h2>Geräte</h2>
+    <div id="cfgList"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="toggleAll(true)">dryRun für alle AN</button>
+      <button class="sec" onclick="toggleAll(false)">alle scharf (dryRun aus)</button>
+      <button class="sec" onclick="reload()">Aktualisieren</button>
+    </div>
+    <div class="msg" id="cfgMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>Log</h2>
+    <pre id="logbox"></pre>
+  </div>
+</div>
+
+<script>
+let BS = null;        // bootstrap
+let CLOUD_DEVS = [];  // devices from cloud
+let LOG_NEXT = 0;
+let CURRENT_STEP = 1;
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function api(path, body){
+  const opt = body===undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  let j = null; try { j = await r.json(); } catch(e) {}
+  if (!r.ok) throw new Error((j && (j.error||j.message)) || ('HTTP '+r.status));
+  return j;
+}
+
+function goto(n){
+  CURRENT_STEP = n;
+  for (const el of document.querySelectorAll('.step')) el.classList.add('hidden');
+  $('step'+n).classList.remove('hidden');
+  for (const sp of document.querySelectorAll('#steps span')){
+    const s = Number(sp.dataset.s);
+    sp.classList.toggle('on', s===n);
+    sp.classList.toggle('done', s<n);
+  }
+  if (n===5) renderFinish();
+}
+
+function renderChecks(chk){
+  const suite = chk.find(c=>c.id==='suite');
+  $('suiteState').innerHTML = suite.ok
+    ? '<span class="dot ok"></span>installiert: <b>'+esc(suite.detail)+'</b>'
+    : '<span class="dot bad"></span>nicht gefunden (erwartet z. B. <code>~/zendure</code>)';
+  $('btnSuiteFetch').disabled = !!suite.ok;
+  let h = '';
+  for (const c of chk){
+    if (c.id==='suite') continue;
+    h += '<div style="padding:3px 0"><span class="dot '+(c.ok?'ok':'bad')+'"></span>'
+       + esc(c.name) + ' <span class="mut">— '+esc(c.detail)+'</span></div>';
+  }
+  $('sysList').innerHTML = h;
+  const missing = chk.filter(c=>!c.ok && ['paho','mosquitto','mosquitto_running'].includes(c.id)).map(c=>c.id);
+  $('btnInstall').disabled = missing.length===0;
+  $('btnInstall').dataset.ids = missing.join(',');
+  return missing;
+}
+
+async function loadChecks(){
+  try {
+    const j = await api('api/checks');
+    renderChecks(j.checks);
+  } catch(e){ $('sysMsg').textContent = 'Fehler: '+e.message; }
+}
+
+async function fetchSuite(){
+  $('suiteMsg').textContent = 'hole Surfer-Suite …';
+  try {
+    const j = await api('api/suite/fetch', {});
+    $('suiteMsg').textContent = (j.ok?'✔ ':'✘ ') + j.message;
+    await loadChecks();
+  } catch(e){ $('suiteMsg').textContent = 'Fehler: '+e.message; }
+}
+
+async function installMissing(){
+  const ids = ($('btnInstall').dataset.ids||'').split(',').filter(Boolean);
+  if (!ids.length) return;
+  $('sysMsg').textContent = 'installiere '+ids.join(', ')+' … (kann etwas dauern)';
+  try {
+    const j = await api('api/system/install', {ids});
+    $('sysMsg').textContent = (j.ok?'✔ ':'✘ ') + (j.message||'');
+    await loadChecks();
+  } catch(e){ $('sysMsg').textContent = 'Fehler: '+e.message; }
+}
+
+async function fetchCloud(){
+  const tok = $('apptoken').value.trim();
+  if (!tok) { $('cloudMsg').textContent = 'Bitte Token eingeben.'; return; }
+  $('cloudMsg').textContent = 'frage Cloud …';
+  try {
+    const j = await api('api/cloud/fetch', {apptoken: tok});
+    if (!j.ok) throw new Error(j.error||'Cloud-Fehler');
+    CLOUD_DEVS = j.devices || [];
+    $('cloudMsg').textContent = CLOUD_DEVS.length + ' Gerät(e) gefunden.';
+    renderDevRows();
+    $('devBox').classList.remove('hidden');
+  } catch(e){ $('cloudMsg').textContent = 'Fehler: '+e.message; }
+}
+
+function renderDevRows(){
+  let h = '';
+  CLOUD_DEVS.forEach(function(d, i){
+    const nm = ('dev'+(i+1));
+    h += '<tr><td><input type="checkbox" id="add'+i+'" checked></td>'
+       + '<td><input type="text" id="nm'+i+'" value="'+esc(nm)+'" style="min-width:90px;width:100px"></td>'
+       + '<td><input type="text" id="lb'+i+'" value="'+esc(d.product||('Gerät '+(i+1)))+'" style="min-width:110px;width:140px"></td>'
+       + '<td>'+esc(d.sn)+'<br><span class="mut">'+esc(d.prodkey)+' / '+esc(d.deviceId)+'</span></td>'
+       + '<td><input type="checkbox" id="dr'+i+'" checked></td></tr>';
+  });
+  $('devRows').innerHTML = h;
+}
+
+function usedNames(){
+  const set = new Set();
+  CLOUD_DEVS.forEach((d,i)=>{
+    if ($('add'+i) && $('add'+i).checked) set.add($('nm'+i).value.trim());
+  });
+  return set;
+}
+
+async function saveDevices(){
+  const devs = [];
+  const seen = new Set();
+  for (let i=0;i<CLOUD_DEVS.length;i++){
+    if (!$('add'+i).checked) continue;
+    let nm = ($('nm'+i).value||'').trim().replace(/[^A-Za-z0-9_-]/g,'') || ('dev'+(i+1));
+    while (seen.has(nm)) nm += '_';
+    seen.add(nm);
+    const d = CLOUD_DEVS[i];
+    devs.push({name: nm, label: $('lb'+i).value.trim() || nm, sn: d.sn, product: d.product,
+               deviceId: d.deviceId, prodkey: d.prodkey, dryRun: $('dr'+i).checked});
+  }
+  if (devs.length===0){ $('devMsg').textContent='Kein Gerät ausgewählt.'; return; }
+  try {
+    const j = await api('api/devices', {devices: devs});
+    $('devMsg').textContent = '✔ '+j.count+' Gerät(e) gespeichert';
+    goto(4);
+  } catch(e){ $('devMsg').textContent='Fehler: '+e.message; }
+}
+
+async function setupBroker(){
+  $('brokerMsg').textContent = 'richte Mosquitto ein …';
+  try {
+    const j = await api('api/broker/setup', {port: Number($('brokerPort').value||1883)});
+    $('brokerMsg').textContent = (j.ok?'✔ ':'✘ ') + (j.message||'');
+  } catch(e){ $('brokerMsg').textContent='Fehler: '+e.message; }
+}
+
+function renderFinish(){
+  const box = $('finishBox');
+  (async ()=>{
+    try {
+      const st = await api('api/status');
+      if (!BS) BS = await api('api/bootstrap');
+      const base = 'http://' + location.hostname + ':8090/';
+      let h = '<p>Add-on ist eingerichtet. Geräte als „Controller-Gerät" eintragen:</p>';
+      h += '<ul>';
+      for (const d of (st.devices||[])) {
+        h += '<li><b>'+esc(d.name)+'</b> — IP im Controller: <code>'+esc(location.hostname)+':8090/'+esc(d.name)+'</code>'
+           + ' <span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'dryRun an':'SCHARF')+'</span></li>';
+      }
+      h += '</ul>';
+      h += '<p>Bridge: <code>'+esc(base)+'</code> · MQTT: '+(st.mqtt?'<span class="ok">verbunden</span>':'<span class="bad">nicht verbunden</span>')+'</p>';
+      box.innerHTML = h;
+    } catch(e){ box.textContent = 'Status nicht abrufbar: '+e.message; }
+  })();
+}
+
+async function startConfigurator(){
+  try {
+    const j = await api('api/configurator/start', {});
+    $('finishMsg').innerHTML = j.ok
+      ? '✔ Configurator läuft: <a href="'+j.url+'" target="_blank">'+j.url+'</a>'
+      : '✘ '+esc(j.error||'Start fehlgeschlagen');
+  } catch(e){ $('finishMsg').textContent='Fehler: '+e.message; }
+}
+
+async function finishSetup(){
+  try {
+    await api('api/finish', {});
+    $('finishMsg').textContent = '✔ Add-on aktiviert.';
+    showConfigView();
+  } catch(e){ $('finishMsg').textContent='Fehler: '+e.message; }
+}
+
+async function showConfigView(){
+  for (const el of document.querySelectorAll('.step')) el.classList.add('hidden');
+  document.getElementById('steps').classList.add('hidden');
+  $('subtitle').textContent = 'Konfigurator';
+  $('configView').classList.remove('hidden');
+  await reload();
+}
+
+async function reload(){
+  try {
+    const st = await api('api/status');
+    let h = '<table><thead><tr><th>Name</th><th>Label</th><th>Report</th><th>dryRun</th><th></th></tr></thead><tbody>';
+    for (const d of (st.devices||[])) {
+      h += '<tr><td>'+esc(d.name)+'</td><td>'+esc(d.label)+'</td>'
+        + '<td>'+(d.report_age==null?'<span class="mut">noch keiner</span>':d.report_age+' s')+'</td>'
+        + '<td><span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'an':'SCHARF')+'</span></td>'
+        + '<td><button class="sec" onclick="toggleOne(\\''+esc(d.name)+'\\', '+(d.dryRun?'false':'true')+')">'
+        + (d.dryRun?'scharf schalten':'auf dryRun')+'</button></td></tr>';
+    }
+    h += '</tbody></table>';
+    h += '<p class="mut">MQTT: '+(st.mqtt?'verbunden':'nicht verbunden')
+      + ' · writes: '+st.stats.writes+' · dryRun-blocks: '+st.stats.dryrun_writes
+      + ' · reports: '+st.stats.reports+'</p>';
+    $('cfgList').innerHTML = h;
+  } catch(e){ $('cfgMsg').textContent = 'Fehler: '+e.message; }
+}
+
+async function toggleOne(name, dryRun){
+  await api('api/dryrun', {name: name, dryRun: dryRun});
+  await reload();
+}
+async function toggleAll(dryRun){
+  await api('api/dryrun', {dryRun: dryRun});
+  await reload();
+}
+
+async function pollLog(){
+  try {
+    const j = await api('api/log?since='+LOG_NEXT);
+    if (j.lines && j.lines.length){
+      const box = $('logbox');
+      box.textContent += (box.textContent? '\n':'') + j.lines.join('\n');
+      LOG_NEXT = j.next;
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch(e){}
+}
+
+async function boot(){
+  try {
+    BS = await api('api/bootstrap');
+    if (BS.setup_done) { await showConfigView(); }
+    else { goto(1); await loadChecks(); }
+  } catch(e){
+    $('suiteMsg').textContent = 'Verbindung zum Add-on fehlgeschlagen: '+e.message;
+  }
+  setInterval(pollLog, 1500);
+  setInterval(()=>{ if (document.getElementById('configView').classList.contains('hidden')===false) reload(); }, 4000);
+}
+boot();
+</script>
+</body>
+</html>

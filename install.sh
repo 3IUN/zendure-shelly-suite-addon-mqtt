@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Zendure MQTT Add-on — Installation (Linux / Raspberry Pi)
+#
+#   ./install.sh        (holt sich am Anfang sudo, falls nötig)
+#
+# Was passiert:
+#   * notwendige Pakete (python3, git, mosquitto, paho-mqtt) installieren
+#   * Helper + enge sudoers-Regel anlegen (für die Buttons im Assistenten)
+#   * Add-on nach <Suite-Ordner>/addon-mqtt kopieren (Standard: ~/zendure/addon-mqtt)
+#   * systemd-Unit einrichten und starten (Web: Port 8790, Bridge: Port 8090)
+#   * URL des Einrichtungsassistenten ausgeben
+set -euo pipefail
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  exec sudo -E "$0" "$@"
+fi
+
+USER_REAL="${SUDO_USER:-$USER}"
+USER_HOME="$(getent passwd "$USER_REAL" | cut -d: -f6)"
+SUITE_DIR="${ZENDURE_SUITE_DIR:-$USER_HOME/zendure}"
+TARGET="$SUITE_DIR/addon-mqtt"
+SRC="$(cd "$(dirname "$0")" && pwd)"
+PY="$(command -v python3)"
+UNIT="/etc/systemd/system/zendure-addon-mqtt.service"
+HELPER="/usr/local/sbin/zendure-addon-helper"
+
+echo "==> Pakete"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq || true
+apt-get install -y python3 git curl >/dev/null
+apt-get install -y python3-paho-mqtt >/dev/null 2>&1 || python3 -m pip install --break-system-packages paho-mqtt >/dev/null 2>&1 || true
+if ! command -v mosquitto >/dev/null 2>&1; then
+  apt-get install -y mosquitto mosquitto-clients >/dev/null 2>&1 || true
+fi
+systemctl enable --now mosquitto >/dev/null 2>&1 || true
+
+echo "==> Helper + sudoers"
+install -m 0755 "$SRC/zendure-addon-helper" "$HELPER"
+cat > /etc/sudoers.d/zendure-addon-mqtt <<EOF
+# Zendure MQTT Add-on: eng begrenzter Helper (Install-Buttons im Assistenten)
+$USER_REAL ALL=(root) NOPASSWD: $HELPER
+EOF
+chmod 0440 /etc/sudoers.d/zendure-addon-mqtt
+
+echo "==> Add-on nach $TARGET kopieren"
+install -d -o "$USER_REAL" "$TARGET"
+for f in addon.py wizard.html README.md LICENSE .gitignore; do
+  [ -f "$SRC/$f" ] && install -m 0644 -o "$USER_REAL" "$SRC/$f" "$TARGET/$f"
+done
+
+echo "==> systemd-Unit"
+cat > "$UNIT" <<EOF
+[Unit]
+Description=Zendure MQTT Add-on (Bridge + Einrichtungsassistent)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$USER_REAL
+WorkingDirectory=$TARGET
+ExecStart=$PY -u $TARGET/addon.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now zendure-addon-mqtt
+
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+echo
+echo "Fertig."
+echo "Einrichtungsassistent: http://${IP:-<PI-IP>}:8790/"
+echo "(Bridge-Port: 8090)"
