@@ -66,7 +66,10 @@ und öffnet den Assistenten.
 3. **Cloud** — Zendure-Token („apptoken", base64, wie in der HA-Integration)
    eingeben → Geräteliste kommt aus dem Konto; Geräte auswählen, Name/Label
    vergeben (dryRun standardmäßig an).
-4. **Mosquitto** — Port (1883) und Einrichten: Listener + Passwortdatei.
+4. **Mosquitto** — Port (1883) und Einrichten: Listener + Passwortdatei,
+   **plus TLS-Listener 8883** (self-signed Zertifikat unter
+   `/etc/mosquitto/certs/zendure-addon.crt`). Den TLS-Listener brauchen neuere
+   Hyper-Geräte (AC ≥ 2.1.17 / Master ≥ 2.1.47), die lokal nur noch TLS 8883 sprechen.
    Zugang je Gerät wird automatisch erzeugt:
    **User = Device-ID**, **Passwort = `md5(Device-ID)` groß, Zeichen 9–24**.
 5. **Fertig** — Add-on aktivieren, `http://…:8787` (Surfer-Multiconfigurator)
@@ -109,6 +112,10 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
   nur nach Rückstellung).
 - Der Hyper ignoriert `properties/write`, solange `autoModel != 0` (8/9),
   `hemsState = 1` oder das Gerät in einem Cluster ist.
+- **Hyper-Firmware AC ≥ 2.1.17 / Master ≥ 2.1.47**: lokaler Broker nur noch über
+  **TLS Port 8883** → der Assistent richtet den TLS-Listener mit ein
+  (Zertifikat `/etc/mosquitto/certs/zendure-addon.crt`, Windows: im Mosquitto-Ordner).
+  Ältere Firmware spricht weiter 1883 (beide Listener sind offen).
 
 ## Dateien
 

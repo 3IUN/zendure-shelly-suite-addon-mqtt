@@ -521,11 +521,21 @@ def broker_setup(port=1883):
     pw_lines = []
     for d in devices:
         pw_lines.append([str(d["deviceId"]), device_password(str(d["deviceId"]))])
+    LINUX_CERT_DIR = "/etc/mosquitto/certs"
+    LINUX_CERT = LINUX_CERT_DIR + "/zendure-addon.crt"
+    LINUX_KEY = LINUX_CERT_DIR + "/zendure-addon.key"
     conf_text = (
         "# zendure-addon-mqtt (automatisch erzeugt)\n"
-        "listener %d 0.0.0.0\n"
         "allow_anonymous true\n"
         "password_file %s\n"
+        "\n"
+        "listener %d 0.0.0.0\n"
+        "\n"
+        "# Hyper 2000 (AC >= 2.1.17 / Master >= 2.1.47) spricht lokal nur noch TLS 8883\n"
+        "listener 8883 0.0.0.0\n"
+        "cafile %s\n"
+        "certfile %s\n"
+        "keyfile %s\n"
     )
     if IS_WIN:
         base = r"C:\Program Files\mosquitto"
@@ -534,8 +544,14 @@ def broker_setup(port=1883):
         passwd = os.path.join(base, "zendure-addon.passwd")
         conf = os.path.join(base, "zendure-addon.conf")
         inc = os.path.join(base, "mosquitto.conf")
+        crt = os.path.join(base, "zendure-addon.crt")
+        key = os.path.join(base, "zendure-addon.key")
+        if not (os.path.isfile(crt) and os.path.isfile(key)):
+            run_cmd(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                     "-keyout", key, "-out", crt, "-subj", "/CN=zendure-addon",
+                     "-addext", "subjectAltName=DNS:zendure-addon,DNS:localhost,IP:127.0.0.1"], timeout=60)
         with open(conf, "w", encoding="utf-8") as f:
-            f.write(conf_text % (port, passwd))
+            f.write(conf_text % (passwd, port, crt, crt, key))
         try:
             with open(inc, "r", encoding="utf-8", errors="replace") as f:
                 main = f.read()
@@ -567,7 +583,7 @@ def broker_setup(port=1883):
             log("mosquitto_passwd nicht verfuegbar: %s" % out)
     conf = os.path.join(tempfile.gettempdir(), "zendure-addon.conf")
     with open(conf, "w", encoding="utf-8") as f:
-        f.write(conf_text % (port, "/etc/mosquitto/zendure-addon.passwd"))
+        f.write(conf_text % ("/etc/mosquitto/zendure-addon.passwd", port, LINUX_CERT, LINUX_CERT, LINUX_KEY))
     cmd = priv_cmd(["broker-apply", conf, passwd])
     if cmd is None:
         return False, "keine root-Rechte (install.sh mit sudo starten)"
