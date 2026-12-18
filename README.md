@@ -108,6 +108,20 @@ Alle Befehle tragen den Zendure-Umschlag `messageId`, `timestamp`, `deviceId`.
 Der Typ steckt in `prodkey`/`product`; überschreibbar mit `"kind": "hyper|aio|ace|hub|solarflow"` im Geräte-Eintrag.
 Hyper: meldet der Report `autoModel != 0` (Geräteautomatik/Meter), setzt das Add-on automatisch `autoModel: 0`.
 
+## Protokoll-Antworten und Sonderfälle
+
+Wenn ein Gerät am eigenen Broker hängt, antwortet ihm das Add-on zusätzlich:
+
+- `register` → `iot/<prodkey>/<deviceId>/register/replay` mit `{token, result:0, params:{result:0, token, userId}}` (nicht retained!)
+- `time-sync` → `iot/<prodkey>/<deviceId>/time-sync/reply` mit `{zoneOffset, timestamp, userId, messageId}`
+- `properties/energy` (1,5-s-Report): `chargePower` → `gridInputPower`, `outputPower` → `outputHomePower`
+- **Hyper:** 2 s nach einem `minSoc`/`socSet`-Write → `function/invoke` `fetchHems`
+- **Hub:** Laden geht an das per `bindSn` gebundene ACE (wenn vorhanden, sonst 0)
+- `function/invoke/reply` mit passender `messageId` → „Befehl bestaetigt" im Log
+
+`userId` in den Antworten: Standard **38555** (wie im alten Zendure-HA). Im Assistenten
+(Feld „userId") oder in `addon_config.json` unter `zendure.userid` änderbar.
+
 ## MQTT-Topics
 
 ```
