@@ -28,7 +28,7 @@ Enthalten:
 
 ```bash
 git clone https://github.com/3IUN/zendure-shelly-suite-addon-mqtt.git
-cd zendure-addon-mqtt
+cd zendure-shelly-suite-addon-mqtt
 ./install.sh            # holt sich am Anfang sudo
 ```
 
