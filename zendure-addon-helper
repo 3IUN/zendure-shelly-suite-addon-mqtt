@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# zendure-addon-helper — kleine Root-Brücke für das Zendure MQTT Add-on.
+# Wird von install.sh nach /usr/local/sbin/zendure-addon-helper kopiert und
+# in /etc/sudoers.d/zendure-addon-mqtt für den User freigeschaltet (ohne Passwort).
+set -euo pipefail
+
+case "${1:-}" in
+  install-mosquitto)
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || true
+    apt-get install -y mosquitto mosquitto-clients
+    systemctl enable --now mosquitto
+    echo "mosquitto installiert und gestartet"
+    ;;
+  install-paho)
+    if ! python3 -c 'import paho.mqtt' 2>/dev/null; then
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq || true
+      apt-get install -y python3-paho-mqtt 2>/dev/null || python3 -m pip install --break-system-packages paho-mqtt
+    fi
+    echo "paho-mqtt ok"
+    ;;
+  broker-apply)
+    CONF="${2:?conf fehlt}"
+    PASSWD="${3:-}"
+    install -d /etc/mosquitto/conf.d
+    install -m 0644 "$CONF" /etc/mosquitto/conf.d/zendure-addon.conf
+    if [ -n "$PASSWD" ] && [ -f "$PASSWD" ]; then
+      if install -m 0640 -o mosquitto -g mosquitto "$PASSWD" /etc/mosquitto/zendure-addon.passwd 2>/dev/null; then :
+      else install -m 0640 "$PASSWD" /etc/mosquitto/zendure-addon.passwd; fi
+    fi
+    systemctl restart mosquitto
+    systemctl is-active --quiet mosquitto && echo "mosquitto neu gestartet"
+    ;;
+  *)
+    echo "unbekannte Aktion: ${1:-}" >&2
+    exit 2
+    ;;
+esac
