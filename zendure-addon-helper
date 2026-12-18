@@ -48,6 +48,17 @@ case "${1:-}" in
     systemctl restart mosquitto
     systemctl is-active --quiet mosquitto && echo "mosquitto neu gestartet (1883 + 8883 TLS)"
     ;;
+  restart-controller)
+    # (kein 'systemctl | grep -q' - mit pipefail killt grep -q den systemctl-Output per SIGPIPE)
+    if systemctl cat zendure-controller-pi.service >/dev/null 2>&1; then
+      systemctl restart zendure-controller-pi && echo "zendure-controller-pi neu gestartet"
+    elif systemctl cat zendure-controller.service >/dev/null 2>&1; then
+      systemctl restart zendure-controller && echo "zendure-controller neu gestartet"
+    else
+      echo "kein Controller-Dienst gefunden (zendure-controller-pi / zendure-controller)" >&2
+      exit 1
+    fi
+    ;;
   *)
     echo "unbekannte Aktion: ${1:-}" >&2
     exit 2

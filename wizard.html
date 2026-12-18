@@ -139,6 +139,7 @@
     <div class="row" style="margin-top:12px">
       <button class="sec" onclick="toggleAll(true)">dryRun für alle AN</button>
       <button class="sec" onclick="toggleAll(false)">alle scharf (dryRun aus)</button>
+      <button class="sec" onclick="syncController()">→ Controller aktualisieren</button>
       <button class="sec" onclick="reload()">Aktualisieren</button>
     </div>
     <div class="msg" id="cfgMsg"></div>
@@ -319,10 +320,20 @@ async function startConfigurator(){
 
 async function finishSetup(){
   try {
-    await api('api/finish', {});
-    $('finishMsg').textContent = '✔ Add-on aktiviert.';
+    const j = await api('api/finish', {});
+    $('finishMsg').textContent = '✔ Add-on aktiviert.'
+      + (j.controller && j.controller.ok ? ' · Controller: ' + j.controller.message
+        : (j.controller && j.controller.error ? ' · Controller: ' + j.controller.error : ''));
     showConfigView();
   } catch(e){ $('finishMsg').textContent='Fehler: '+e.message; }
+}
+
+async function syncController(){
+  $('cfgMsg').textContent = 'schreibe Geräte in den Controller …';
+  try {
+    const j = await api('api/controller/sync', {});
+    $('cfgMsg').textContent = j.ok ? ('✔ ' + (j.message||'')) : ('✘ ' + (j.error||'Fehler'));
+  } catch(e){ $('cfgMsg').textContent = 'Fehler: '+e.message; }
 }
 
 async function showConfigView(){

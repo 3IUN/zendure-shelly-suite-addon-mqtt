@@ -509,6 +509,69 @@ def sys_install(ids):
 
 
 # --------------------------------------------------------------------------- #
+#  Uebergabe an den Node-Controller (cfg/mqtt_devices.json)
+# --------------------------------------------------------------------------- #
+def find_controller_dir():
+    cands = [os.environ.get("ZENDURE_CONTROLLER_DIR"),
+             os.path.join(os.path.expanduser("~"), "zendure-controller-pi"),
+             os.path.join(os.path.expanduser("~"), "zendure-controller")]
+    for c in cands:
+        if c and os.path.isfile(os.path.join(c, "main.js")) and os.path.isdir(os.path.join(c, "cfg")):
+            return c
+    return None
+
+
+def controller_entries():
+    bp = int(CONFIG.get("bridge_port") or 8090)
+    devs = []
+    for d in CONFIG.get("devices", []):
+        devs.append({
+            "ip": "127.0.0.1:%d/%s" % (bp, d["name"]),
+            "label": d.get("label") or d.get("name"),
+            "minSoc": 10, "maxSoc": 100,
+            "dischargeAllowed": True, "reverse": True,
+            "maxInputPower": 1200, "maxOutput": 1200,
+            "inputLimit": 0, "dryRun": False, "watch": True,
+        })
+    return devs
+
+
+def controller_sync(restart=True):
+    cd = find_controller_dir()
+    if not cd:
+        return {"ok": False, "error": "kein Node-Controller gefunden (z. B. ~/zendure-controller-pi)"}
+    p = os.path.join(cd, "cfg", "mqtt_devices.json")
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(controller_entries(), f, indent=1)
+        os.replace(p + ".tmp", p)
+    except OSError as e:
+        return {"ok": False, "error": "schreiben: %s" % e, "dir": cd}
+    try:
+        with open(os.path.join(cd, "main.js"), "r", encoding="utf-8", errors="replace") as f:
+            has_merge = "mqtt_devices" in f.read()
+    except OSError:
+        has_merge = False
+    msg = "geschrieben: %s (%d Geraete)" % (p, len(controller_entries()))
+    if not has_merge:
+        msg += " - WARNUNG: main.js kennt mqtt_devices.json noch nicht (Controller-Update noetig)"
+    if restart:
+        if IS_WIN:
+            msg += " - Dienst bitte neu starten"
+        else:
+            rc, out = run_cmd(["sudo", "-n", HELPER, "restart-controller"], timeout=60)
+            if rc == 0:
+                msg += " - Controller neu gestartet"
+            else:
+                msg += " - Controller bitte neu starten"
+    log("Controller: " + msg)
+    res = {"ok": True, "dir": cd, "message": msg, "has_merge": has_merge}
+    if not has_merge:
+        res["warning"] = "main.js kennt mqtt_devices.json noch nicht"
+    return res
+
+
+# --------------------------------------------------------------------------- #
 #  Broker einrichten (Mosquitto)
 # --------------------------------------------------------------------------- #
 def device_password(device_id):
@@ -710,6 +773,8 @@ class UIHandler(BaseHTTPRequestHandler):
                     })
                 CONFIG["devices"] = clean
                 save_config()
+                if CONFIG.get("setup_done"):
+                    controller_sync()
                 return self._json(200, {"ok": True, "count": len(clean)})
             if path == "api/broker/setup":
                 ok, msg = broker_setup(int(body.get("port", 1883)))
@@ -718,7 +783,10 @@ class UIHandler(BaseHTTPRequestHandler):
                 CONFIG["setup_done"] = True
                 save_config()
                 mqtt_start()
-                return self._json(200, {"ok": True})
+                cs = controller_sync()
+                return self._json(200, {"ok": True, "controller": cs})
+            if path == "api/controller/sync":
+                return self._json(200, controller_sync())
             if path == "api/dryrun":
                 name = body.get("name")
                 if name:
