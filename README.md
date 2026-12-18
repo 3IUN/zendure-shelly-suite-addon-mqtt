@@ -91,6 +91,23 @@ Der Controller holt `…/<name>/properties/report` und schreibt
 `…/<name>/properties/write` — die Bridge antwortet wie ein zenSDK-Gerät.
 **dryRun bleibt an**, bis du es im Add-on-Konfigurator abschaltest.
 
+## Befehle je Gerätetyp (Übersetzung)
+
+Das Add-on nimmt zenSDK-Writes vom Controller an (`acMode`, `outputLimit`, `inputLimit`) und
+übersetzt sie in den passenden MQTT-Befehl (wie Zendure-HA):
+
+- **Hyper 2000** (`gDa3tb` / `B3Dxda` / `ja72u0`): einmal `properties/write {"hemsState":1}` + SoC-Grenzen,
+  dann `function/invoke` → `hemsEP` mit `outputPower` (entladen) bzw. `chargePower`/`chargeMode:3` (laden), `mode:9`
+- **AIO 2400 / Ace 1500** (`ywf7hv` / `8bm93h`): `function/invoke` → `deviceAutomation` mit
+  `autoModel:8`, `autoModelValue: {chargingType, chargingPower, freq, outPower}`
+- **Hub 1200 / 2000** (`73bkTV` / `a8yh63`): `function/invoke` → `deviceAutomation`, `autoModelValue` als Zahl
+  (netz-laden geht beim Hub nur über ein ACE → wird 0)
+- **Standard / SolarFlow** (sonst): `properties/write` mit `acMode/outputLimit/inputLimit` (wie zenSDK-`_limits`)
+
+Alle Befehle tragen den Zendure-Umschlag `messageId`, `timestamp`, `deviceId`.
+Der Typ steckt in `prodkey`/`product`; überschreibbar mit `"kind": "hyper|aio|ace|hub|solarflow"` im Geräte-Eintrag.
+Hyper: meldet der Report `autoModel != 0` (Geräteautomatik/Meter), setzt das Add-on automatisch `autoModel: 0`.
+
 ## MQTT-Topics
 
 ```
