@@ -29,8 +29,24 @@ case "${1:-}" in
       if install -m 0640 -o mosquitto -g mosquitto "$PASSWD" /etc/mosquitto/zendure-addon.passwd 2>/dev/null; then :
       else install -m 0640 "$PASSWD" /etc/mosquitto/zendure-addon.passwd; fi
     fi
+    # TLS-Zertifikat fuer den 8883-Listener (Hyper ab AC 2.1.17 / Master 2.1.47)
+    CERTDIR=/etc/mosquitto/certs
+    install -d -m 0755 "$CERTDIR"
+    if [ ! -s "$CERTDIR/zendure-addon.crt" ] || [ ! -s "$CERTDIR/zendure-addon.key" ]; then
+      if command -v openssl >/dev/null 2>&1; then
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+          -keyout "$CERTDIR/zendure-addon.key" -out "$CERTDIR/zendure-addon.crt" \
+          -subj "/CN=zendure-addon" \
+          -addext "subjectAltName=DNS:zendure-addon,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+      else
+        echo "WARNUNG: openssl fehlt - TLS-Listener 8883 kann nicht starten" >&2
+      fi
+    fi
+    if id mosquitto >/dev/null 2>&1; then chown -R mosquitto:mosquitto "$CERTDIR" 2>/dev/null || true; fi
+    chmod 0640 "$CERTDIR/zendure-addon.key" 2>/dev/null || true
+    chmod 0644 "$CERTDIR/zendure-addon.crt" 2>/dev/null || true
     systemctl restart mosquitto
-    systemctl is-active --quiet mosquitto && echo "mosquitto neu gestartet"
+    systemctl is-active --quiet mosquitto && echo "mosquitto neu gestartet (1883 + 8883 TLS)"
     ;;
   *)
     echo "unbekannte Aktion: ${1:-}" >&2
