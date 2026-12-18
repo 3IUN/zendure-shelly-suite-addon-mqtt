@@ -94,6 +94,10 @@
       <input type="password" id="apptoken" placeholder="apptoken (base64)">
       <button onclick="fetchCloud()">Daten holen</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="userid" placeholder="userId (optional, Standard 38555)"/>
+      <span class="mut" style="font-size:12px">nur für register/time-sync-Antworten an Geräte</span>
+    </div>
     <div class="msg" id="cloudMsg"></div>
     <div id="devBox" class="hidden">
       <table>
@@ -231,7 +235,7 @@ async function fetchCloud(){
   if (!tok) { $('cloudMsg').textContent = 'Bitte Token eingeben.'; return; }
   $('cloudMsg').textContent = 'frage Cloud …';
   try {
-    const j = await api('api/cloud/fetch', {apptoken: tok});
+    const j = await api('api/cloud/fetch', {apptoken: tok, userid: ($('userid').value||'').trim()});
     if (!j.ok) throw new Error(j.error||'Cloud-Fehler');
     CLOUD_DEVS = j.devices || [];
     $('cloudMsg').textContent = CLOUD_DEVS.length + ' Gerät(e) gefunden.';

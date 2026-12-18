@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "setup_done": False,
     "ui_port": 8790,
     "bridge_port": 8090,
-    "zendure": {"apptoken": ""},
+    "zendure": {"apptoken": "", "userid": 38555},
     "broker": {"host": "127.0.0.1", "port": 1883, "user": "", "password": "", "configured": False},
     "devices": [],
 }
@@ -59,6 +59,16 @@ except Exception:  # paho-mqtt fehlt -> Wizard installiert es
 
 LOCK = threading.Lock()
 SF_HAKEY = "C*dafwArEOXK"
+USER_ID = 38555     # Standard-userId (wie im alten Zendure-HA; vom Cloud-Broker gesehen)
+
+
+def user_id():
+    """userId fuer register/time-sync-Antworten: aus Config (Wizard), sonst Standard."""
+    v = (CONFIG.get("zendure") or {}).get("userid", USER_ID)
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return USER_ID
 
 
 # --------------------------------------------------------------------------- #
@@ -148,7 +158,7 @@ def cloud_device_list(apptoken):
     if data.get("code") != 200 or not data.get("success"):
         raise RuntimeError("Cloud: %s" % (data.get("msg") or data.get("code")))
     result = data.get("data") or {}
-    return result.get("deviceList") or [], result.get("mqtt") or {}
+    return result.get("deviceList") or [], result.get("mqtt") or {}, result.get("userId")
 
 
 # --------------------------------------------------------------------------- #
@@ -190,14 +200,45 @@ def on_mqtt_disconnect(client, userdata, *args):
         log("MQTT getrennt (rc=%s) - Reconnect laeuft" % code)
 
 
+def _publish_raw(d, tail, obj):
+    """Roh-JSON ohne Envelope auf iot/<prod>/<dev>/<tail> (z. B. register/replay, time-sync/reply)."""
+    with LOCK:
+        c = MQTT_CLIENT
+        connected = MQTT_CONNECTED
+    if c is None or not connected:
+        return False
+    topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), tail)
+    try:
+        c.publish(topic, json.dumps(obj))
+    except Exception as e:
+        log("publish %s: %s" % (topic, e))
+        return False
+    return True
+
+
+def _find_bound_ace(hub):
+    """ACE, das per bindSn am Hub haengt (fuer das Laden ueber den Hub)."""
+    hsn = hub.get("sn") or state_for(hub["name"]).get("sn", "")
+    if not hsn:
+        return None
+    for x in CONFIG.get("devices", []):
+        if x is hub or device_kind(x) != "ace":
+            continue
+        if str(state_for(x["name"]).get("props", {}).get("bindSn", "")) == str(hsn):
+            return x
+    return None
+
+
 def on_mqtt_message(client, userdata, msg):
     try:
         topic = msg.topic
         parts = topic.lstrip("/").split("/", 3)
-        if len(parts) < 4:
+        if len(parts) < 3:
             return
-        prod, dev, sub = parts[0], parts[1], parts[2] + "/" + parts[3]
-        if sub not in ("properties/report", "properties/read/reply"):
+        prod, dev = parts[0], parts[1]
+        sub = parts[2] if len(parts) == 3 else parts[2] + "/" + parts[3]
+        if sub not in ("properties/report", "properties/read/reply", "properties/energy",
+                       "register", "time-sync", "function/invoke/reply"):
             return
         d = device_by_topic(prod, dev)
         if not d:
@@ -205,6 +246,39 @@ def on_mqtt_message(client, userdata, msg):
         payload = json.loads(msg.payload.decode("utf-8", "replace"))
         if not isinstance(payload, dict):
             return
+
+        # ---- Protokoll-Antworten (Geraet fragt, Host antwortet) ----
+        if sub == "register":
+            tok = (payload.get("params") or {}).get("token")
+            _publish_raw(d, "register/replay", {
+                "token": tok, "result": 0,
+                "params": {"result": 0, "token": tok, "userId": user_id()}})
+            log("%s: register beantwortet (token %s)" % (d["name"], tok))
+            return
+        if sub == "time-sync":
+            z = time.strftime("%z") or "+0000"
+            _publish_raw(d, "time-sync/reply", {
+                "zoneOffset": z[:3] + ":" + z[3:], "timestamp": int(time.time()),
+                "userId": user_id(), "messageId": payload.get("messageId", "none")})
+            return
+        if sub == "function/invoke/reply":
+            if payload.get("messageId") == d.get("_lastMsgId"):
+                d["_lastAck"] = time.time()
+                log("%s: Befehl bestaetigt (messageId %s)" % (d["name"], payload.get("messageId")))
+            return
+        if sub == "properties/energy":
+            pe = payload.get("properties") or {}
+            m = {}
+            if "chargePower" in pe:
+                m["gridInputPower"] = pe["chargePower"]
+            if "outputPower" in pe:
+                m["outputHomePower"] = pe["outputPower"]
+            if m:
+                st = state_for(d["name"])
+                st["props"].update(m)
+                st["ts"] = time.time()
+            return
+
         props = payload.get("properties")
         if not isinstance(props, dict):
             return
@@ -307,6 +381,7 @@ def _publish_cmd(d, topic_tail, command):
     command["messageId"] = MSG_SEQ[0]
     command["timestamp"] = int(time.time())
     command["deviceId"] = d.get("deviceId", "")
+    d["_lastMsgId"] = MSG_SEQ[0]
     topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), topic_tail)
     try:
         c.publish(topic, json.dumps(command))
@@ -353,7 +428,12 @@ def mqtt_send_power(d, watts):
             "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
             "arguments": [{"autoModelProgram": 2, "autoModelValue": val, "msgType": 1, "autoModel": 8}]})
     if kind == "hub":
-        # Hub 1200/2000: deviceAutomation mit Zahl; laden nur ueber angeschlossenes ACE (hier nicht) -> 0
+        # Hub 1200/2000: deviceAutomation mit Zahl; Laden laeuft ueber ein per bindSn gebundenes ACE
+        if watts < 0:
+            ace = _find_bound_ace(d)
+            if ace is not None:
+                return mqtt_send_power(ace, watts)
+            watts = 0        # kein ACE gebunden -> Laden nicht moeglich
         val = max(0, watts)
         return _publish_cmd(d, "function/invoke", {
             "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
@@ -372,7 +452,12 @@ def mqtt_publish_write(d, props):
             watts = -int(props.get("inputLimit", 0) or 0)
         return mqtt_send_power(d, watts)
     # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
-    return _publish_cmd(d, "properties/write", {"properties": props})
+    res = _publish_cmd(d, "properties/write", {"properties": props})
+    # Hyper: HEMS hat eigene SoC-Kopien -> 2 s nach minSoc/socSet-Write fetchHems nachschieben
+    if device_kind(d) == "hyper" and any(k in props for k in ("minSoc", "socSet")):
+        threading.Timer(2.0, lambda dd=d: _publish_cmd(dd, "function/invoke",
+                                                          {"function": "fetchHems", "arguments": {}})).start()
+    return res
 
 
 # --------------------------------------------------------------------------- #
@@ -837,8 +922,15 @@ class UIHandler(BaseHTTPRequestHandler):
                 tok = (body.get("apptoken") or "").strip()
                 if not tok:
                     return self._json(400, {"ok": False, "error": "Token fehlt"})
-                devs, mq = cloud_device_list(tok)
+                devs, mq, cloud_uid = cloud_device_list(tok)
                 CONFIG["zendure"]["apptoken"] = tok
+                if body.get("userid") not in (None, ""):
+                    try:
+                        CONFIG["zendure"]["userid"] = int(body.get("userid"))
+                    except (TypeError, ValueError):
+                        pass
+                elif cloud_uid not in (None, ""):
+                    CONFIG["zendure"]["userid"] = cloud_uid
                 save_config()
                 out = []
                 for dv in devs:
