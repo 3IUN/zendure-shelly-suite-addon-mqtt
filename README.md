@@ -136,13 +136,19 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
 
 - Der Hyper muss auf den **lokalen Broker umgestellt** werden — das geht nur
   per **Bluetooth LE** (Broker-Adresse und Zugang werden per BLE geschrieben;
-  Cloud-API allein reicht nicht). Tools/Beispiele:
-  [frankherchet/hyper2000-mqtt](https://github.com/frankherchet/hyper2000-mqtt),
-  [Zendure/Zendure-HA](https://github.com/Zendure/Zendure-HA).
+  Cloud-API allein reicht nicht). Aktuelle Tools:
+  [reinhard-brandstaedter/solarflow-bt-manager](https://github.com/reinhard-brandstaedter/solarflow-bt-manager) (empfohlen, aktiv),
+  [Zendure/Zendure-HA](https://github.com/Zendure/Zendure-HA) (macht die Umstellung im Config-Flow selbst),
+  [nograx/zendure-cloud-disconnector](https://github.com/nograx/zendure-cloud-disconnector),
+  Android: [manganate006/zendure-cloud-disconnect](https://github.com/manganate006/zendure-cloud-disconnect).
+  Das ältere [frankherchet/hyper2000-mqtt](https://github.com/frankherchet/hyper2000-mqtt) (2023) ist überholt.
+- **Hyper 2000 am lokalen Broker:** Berichte über MQTT-Hänger/Deadlocks (MASTER 2.1.47);
+  Community-Fix: [pulsarz/hyper2000-mqtt-fix](https://github.com/pulsarz/hyper2000-mqtt-fix) (BLE-OTA).
 - Danach ist die Zendure-App/Cloud für das Gerät **offline** (Firmware-Updates
   nur nach Rückstellung).
-- Der Hyper ignoriert `properties/write`, solange `autoModel != 0` (8/9),
-  `hemsState = 1` oder das Gerät in einem Cluster ist.
+- Der Hyper ignoriert `properties/write`, solange `autoModel != 0` (8/9) oder das
+  Gerät in einem Cluster ist. Für die Steuerung über `hemsEP` hebt das Add-on
+  `hemsState` auf 1 (wie Zendure-HA) und setzt `autoModel` bei Bedarf auf 0.
 - **Hyper-Firmware AC ≥ 2.1.17 / Master ≥ 2.1.47**: lokaler Broker nur noch über
   **TLS Port 8883** → der Assistent richtet den TLS-Listener mit ein
   (Zertifikat `/etc/mosquitto/certs/zendure-addon.crt`, Windows: im Mosquitto-Ordner).
