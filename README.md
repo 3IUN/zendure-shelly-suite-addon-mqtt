@@ -166,6 +166,13 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
 | `zendure-addon-helper` | Root-Helper für die Install-Buttons (Linux) |
 | `addon_config.json` | entsteht beim Assistenten — **nicht ins Git** |
 
+## Tests
+
+```bash
+./tests/wizard_check.sh     # JS-Syntax + Headless-Chromium: Assistent laedt, Steps schalten, Check schreibt
+```
+(Headless-Teil wird uebersprungen, wenn kein chromium installiert ist.)
+
 ## API (für Neugierige)
 
 `GET /api/bootstrap`, `GET /api/checks`, `GET /api/log`, `GET /api/status`,
