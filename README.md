@@ -68,12 +68,14 @@ und öffnet den Assistenten.
 3. **Cloud** — Zendure-Token („apptoken", base64, wie in der HA-Integration)
    eingeben → Geräteliste kommt aus dem Konto; Geräte auswählen, Name/Label
    vergeben (dryRun standardmäßig an).
-4. **Mosquitto** — Port (1883) und Einrichten: Listener + Passwortdatei,
-   **plus TLS-Listener 8883** (self-signed Zertifikat unter
-   `/etc/mosquitto/certs/zendure-addon.crt`). Den TLS-Listener brauchen neuere
-   Hyper-Geräte (AC ≥ 2.1.17 / Master ≥ 2.1.47), die lokal nur noch TLS 8883 sprechen.
-   Zugang je Gerät wird automatisch erzeugt:
-   **User = Device-ID**, **Passwort = `md5(Device-ID)` groß, Zeichen 9–24**.
+4. **Broker** — zwei Wege:
+   - **Lokal einrichten** (Mosquitto auf diesem Rechner): Listener 1883 + **TLS 8883**
+     (self-signed Zertifikat `/etc/mosquitto/certs/zendure-addon.crt`; brauchen neuere
+     Hyper-Geräte AC ≥ 2.1.17 / Master ≥ 2.1.47), Zugang je Gerät automatisch:
+     **User = Device-ID**, **Passwort = `md5(Device-ID)` groß, Zeichen 9–24**.
+   - **Externen Broker nutzen** (z. B. HA-Mosquitto): Host/Port/User/Pass eingeben und
+     „Externen Broker verwenden" — es wird nichts eingerichtet, nur verbunden.
+     Das Gerät funkt dort schon (z. B. aus Zendure-HA-Local-MQTT), die Bridge hört nur mit.
 5. **Fertig** — Add-on aktivieren, `http://…:8787` (Surfer-Multiconfigurator)
    starten, dort durchlaufen.
 
@@ -147,7 +149,9 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
 - **Hyper 2000 am lokalen Broker:** Berichte über MQTT-Hänger/Deadlocks (MASTER 2.1.47);
   Community-Fix: [pulsarz/hyper2000-mqtt-fix](https://github.com/pulsarz/hyper2000-mqtt-fix) (BLE-OTA).
 - Danach ist die Zendure-App/Cloud für das Gerät **offline** (Firmware-Updates
-  nur nach Rückstellung).
+  nur nach Rückstellung) — **außer** eine Integration wie Zendure-HA leitet die lokalen
+  MQTT-Daten an die Cloud weiter (Cloud-Relay, `isHA`-Flag); dann bleibt die App versorgt.
+  Dieses Add-on macht **kein** Cloud-Relay.
 - Der Hyper ignoriert `properties/write`, solange `autoModel != 0` (8/9) oder das
   Gerät in einem Cluster ist. Für die Steuerung über `hemsEP` hebt das Add-on
   `hemsState` auf 1 (wie Zendure-HA) und setzt `autoModel` bei Bedarf auf 0.

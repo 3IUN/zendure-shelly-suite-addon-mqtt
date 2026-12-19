@@ -114,12 +114,19 @@
 
   <!-- Schritt 4 -->
   <div class="card step" id="step4">
-    <h2>Mosquitto einrichten</h2>
-    <p>Der lokale Broker bekommt einen Listener und je Gerät einen Zugang
-       (User = Device-ID, Passwort wird automatisch aus der ID erzeugt).</p>
+    <h2>Broker (Mosquitto)</h2>
+    <p><b>Lokal einrichten:</b> der Mosquitto auf diesem Rechner bekommt Listener (1883 + TLS 8883)
+       und je Gerät einen Zugang (User = Device-ID, Passwort wird aus der ID erzeugt).<br>
+       <b>Externen Broker nutzen:</b> z. B. den HA-Mosquitto — nur verbinden, hier wird nichts eingerichtet.</p>
     <div class="row">
-      <label>Port <input type="number" id="brokerPort" value="1883" style="min-width:90px;width:100px"></label>
-      <button onclick="setupBroker()">Mosquitto einrichten</button>
+      <label>Host <input type="text" id="brokerHost" value="127.0.0.1" style="min-width:140px;width:150px"></label>
+      <label>Port <input type="number" id="brokerPort" value="1883" style="min-width:80px;width:90px"></label>
+      <label>User <input type="text" id="brokerUser" style="min-width:80px;width:100px"></label>
+      <label>Pass <input type="password" id="brokerPass" style="min-width:80px;width:100px"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="setupBroker()">Mosquitto hier einrichten (lokal)</button>
+      <button class="sec" onclick="connectBroker()">Externen Broker verwenden (nur verbinden)</button>
     </div>
     <div class="msg" id="brokerMsg"></div>
     <div class="row" style="margin-top:12px"><button class="sec" onclick="goto(5)">Weiter</button></div>
@@ -289,7 +296,23 @@ async function setupBroker(){
   $('brokerMsg').textContent = 'richte Mosquitto ein …';
   try {
     const j = await api('api/broker/setup', {port: Number($('brokerPort').value||1883)});
-    $('brokerMsg').textContent = (j.ok?'✔ ':'✘ ') + (j.message||'');
+    $('brokerMsg').textContent = (j.ok?'✔ ':'✘ ') + (j.message||'')
+      + (j.ok ? (j.connected ? ' · MQTT verbunden' : ' · MQTT noch nicht verbunden') : '');
+  } catch(e){ $('brokerMsg').textContent='Fehler: '+e.message; }
+}
+
+async function connectBroker(){
+  $('brokerMsg').textContent = 'verbinde mit Broker …';
+  try {
+    const j = await api('api/broker/connect', {
+      host: ($('brokerHost').value||'').trim() || '127.0.0.1',
+      port: Number($('brokerPort').value||1883),
+      user: ($('brokerUser').value||'').trim(),
+      password: $('brokerPass').value || ''
+    });
+    $('brokerMsg').textContent = j.ok
+      ? ('✔ Broker übernommen' + (j.connected ? ' — MQTT verbunden' : ' — noch nicht verbunden (Broker/Login prüfen)'))
+      : ('✘ ' + (j.error||'Fehler'));
   } catch(e){ $('brokerMsg').textContent='Fehler: '+e.message; }
 }
 
