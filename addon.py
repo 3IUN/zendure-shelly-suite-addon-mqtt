@@ -111,6 +111,8 @@ def save_config():
     tmp = CONFIG_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(CONFIG, f, indent=1, ensure_ascii=False)
+    if not IS_WIN:
+        os.chmod(tmp, 0o600)
     os.replace(tmp, CONFIG_FILE)
 
 
@@ -360,6 +362,9 @@ PROD_KIND = {
     "8bm93h": "ace",
 }
 MSG_SEQ = [0]
+ACE_LOCK = threading.Lock()
+ACE_PENDING = {}
+ACE_WRITE_INTERVAL = 30
 
 
 def device_kind(d):
@@ -428,6 +433,68 @@ def _da(d, program, value, auto_model):
                        "msgType": 1, "autoModel": auto_model}]})
 
 
+def _ace_key(d):
+    return (str(d.get("prodkey", "")), str(d.get("deviceId", "")))
+
+
+def _ace_send_limit(d, target):
+    _auto_off(d)
+    ok, info = _publish_cmd(d, "properties/write", {"properties": {"inputLimit": target}})
+    if ok:
+        d["_ace_il"], d["_ace_t"] = target, time.time()
+    return ok, info
+
+
+def _ace_queue_limit(d, target, delay):
+    key = _ace_key(d)
+    with ACE_LOCK:
+        pending = ACE_PENDING.get(key)
+        if pending:
+            pending["target"] = target
+            return
+        timer = threading.Timer(max(0.1, delay), _ace_flush_limit, args=(key,))
+        timer.daemon = True
+        ACE_PENDING[key] = {"device": d, "target": target, "timer": timer}
+        timer.start()
+
+
+def _ace_clear_pending(key):
+    with ACE_LOCK:
+        pending = ACE_PENDING.pop(key, None)
+    if pending:
+        pending["timer"].cancel()
+
+
+def _ace_flush_limit(key):
+    with ACE_LOCK:
+        pending = ACE_PENDING.pop(key, None)
+    if not pending:
+        return
+    d, target = pending["device"], pending["target"]
+    if find_device(d.get("name")) is not d or d.get("dryRun", True):
+        log("ACE %s: wartender inputLimit-Write verworfen (Geraet entfernt oder dryRun)" % d.get("name", ""))
+        return
+    if d.get("_ace_il") == target:
+        return
+    remaining = ACE_WRITE_INTERVAL - (time.time() - float(d.get("_ace_t", 0)))
+    if d.get("_ace_il") is not None and remaining > 0:
+        _ace_queue_limit(d, target, remaining)
+        return
+    ok, info = _ace_send_limit(d, target)
+    if not ok:
+        log("ACE %s: wartender inputLimit-Write fehlgeschlagen (%s), neuer Versuch in 5 s" %
+            (d.get("name", ""), info))
+        _ace_queue_limit(d, target, 5)
+
+
+def _ace_cancel_pending():
+    with ACE_LOCK:
+        pending = list(ACE_PENDING.values())
+        ACE_PENDING.clear()
+    for item in pending:
+        item["timer"].cancel()
+
+
 def mqtt_send_power(d, watts):
     """Setzpunkt (W, + entladen / - laden) in den geraetespezifischen MQTT-Befehl uebersetzen.
     Befehlsformen wie im aktuellen Zendure-HA (V2: devices/hyper2000.py, aio2400.py,
@@ -486,16 +553,17 @@ def mqtt_send_power(d, watts):
         target = int(-watts) if watts < 0 else 0     # Entladen wird nicht unterstuetzt
         target = (target // 50) * 50
         now = time.time()
+        key = _ace_key(d)
         if d.get("_ace_il") == target:
+            _ace_clear_pending(key)
             return True, "unveraendert"
-        if d.get("_ace_il") is not None and now - float(d.get("_ace_t", 0)) < 30:
-            log("ACE %s: inputLimit %s W (30-s-Throttle) - uebersprungen" % (d["name"], target))
-            return True, "throttled"
-        _auto_off(d)
-        ok, info = _publish_cmd(d, "properties/write", {"properties": {"inputLimit": target}})
-        if ok:
-            d["_ace_il"], d["_ace_t"] = target, now
-        return ok, info
+        remaining = ACE_WRITE_INTERVAL - (now - float(d.get("_ace_t", 0)))
+        if d.get("_ace_il") is not None and remaining > 0:
+            _ace_queue_limit(d, target, remaining)
+            log("ACE %s: inputLimit %s W vorgemerkt (naechster Write in %.1f s)" %
+                (d["name"], target, remaining))
+            return False, "queued until ACE write interval expires"
+        return _ace_send_limit(d, target)
 
     if kind == "hub":
         if watts < 0:
@@ -640,7 +708,8 @@ class FacadeHandler(BaseHTTPRequestHandler):
             ok, info = mqtt_publish_write(d, props)
             STATS["writes"] += 1 if ok else 0
             log("WRITE %s %s -> %s" % (d["name"], json.dumps(props, ensure_ascii=False), info))
-            return self._send(200 if ok else 502, {"success": ok, "info": info})
+            status = 200 if ok else (429 if info.startswith("queued until") else 502)
+            return self._send(status, {"success": ok, "info": info})
         return self._send(404, {"error": "not found"})
 
 
@@ -1259,6 +1328,7 @@ class UIHandler(BaseHTTPRequestHandler):
                         "prodkey": d.get("prodkey", ""),
                         "dryRun": bool(d.get("dryRun", True)),
                     })
+                _ace_cancel_pending()
                 CONFIG["devices"] = clean
                 save_config()
                 if CONFIG.get("setup_done"):
@@ -1290,6 +1360,8 @@ class UIHandler(BaseHTTPRequestHandler):
                         break
                 return self._json(200, {"ok": True, "connected": ok})
             if path == "api/finish":
+                if not CONFIG.get("devices"):
+                    return self._json(400, {"ok": False, "error": "Keine Geraete gespeichert"})
                 CONFIG["setup_done"] = True
                 save_config()
                 mqtt_start()
