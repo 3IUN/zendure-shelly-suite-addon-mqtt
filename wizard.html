@@ -167,11 +167,13 @@
 <script>
 let BS = null;        // bootstrap
 let CLOUD_DEVS = [];  // devices from cloud
+let LAST_DEVICES = []; // zuletzt geladene Status-Geraete (fuer Button-Handler)
+let FOUND = [];        // letzte mDNS-Treffer
 let LOG_NEXT = 0;
 let CURRENT_STEP = 1;
 
 function $(id){ return document.getElementById(id); }
-function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 async function api(path, body){
   const opt = body===undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) };
@@ -312,17 +314,25 @@ async function discoverBroker(){
       $('brokerMsg').textContent = 'kein Broker per mDNS gefunden — Host/Port manuell eintragen.';
       return;
     }
+    FOUND = j.found || [];
     let h = '<div class="row" style="margin-top:8px">';
-    for (const f of j.found) {
+    for (let k = 0; k < FOUND.length; k++) {
+      const f = FOUND[k];
       const btn = f.service === 'homeassistant'
         ? esc(f.name || f.host) + ' (Home Assistant) — ' + esc(f.host) + ':' + f.port
         : esc(f.name || f.host) + ' — ' + esc(f.host) + ':' + f.port;
-      h += '<button class="sec" type="button" onclick="useBroker(\'' + esc(f.host) + '\',' + Number(f.port) + ')">' + btn + '</button>';
+      h += '<button class="sec" type="button" onclick="useFound(' + k + ')">' + btn + '</button>';
     }
     h += '</div>';
     $('brokerFound').innerHTML = h;
     $('brokerMsg').textContent = j.found.length + ' Treffer — einen anklicken zum Übernehmen.';
   } catch(e){ $('brokerMsg').textContent = 'Fehler: ' + e.message; }
+}
+
+function useFound(k){
+  const f = FOUND[k];
+  if (!f) return;
+  useBroker(f.host, f.port);
 }
 
 function useBroker(host, port){
@@ -352,11 +362,12 @@ function renderFinish(){
     try {
       const st = await api('api/status');
       if (!BS) BS = await api('api/bootstrap');
-      const base = 'http://' + location.hostname + ':8090/';
+      const bp = Number(st.bridge_port || 8090);
+      const base = 'http://' + location.hostname + ':' + bp + '/';
       let h = '<p>Add-on ist eingerichtet. Geräte als „Controller-Gerät" eintragen:</p>';
       h += '<ul>';
       for (const d of (st.devices||[])) {
-        h += '<li><b>'+esc(d.name)+'</b> — IP im Controller: <code>'+esc(location.hostname)+':8090/'+esc(d.name)+'</code>'
+        h += '<li><b>'+esc(d.name)+'</b> — IP im Controller: <code>'+esc(location.hostname)+':'+bp+'/'+esc(d.name)+'</code>'
            + ' <span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'dryRun an':'SCHARF')+'</span></li>';
       }
       h += '</ul>';
@@ -404,12 +415,15 @@ async function showConfigView(){
 async function reload(){
   try {
     const st = await api('api/status');
+    const devs = st.devices || [];
+    LAST_DEVICES = devs;
     let h = '<table><thead><tr><th>Name</th><th>Label</th><th>Report</th><th>dryRun</th><th></th></tr></thead><tbody>';
-    for (const d of (st.devices||[])) {
+    for (let i = 0; i < devs.length; i++) {
+      const d = devs[i];
       h += '<tr><td>'+esc(d.name)+'</td><td>'+esc(d.label)+'</td>'
         + '<td>'+(d.report_age==null?'<span class="mut">noch keiner</span>':d.report_age+' s')+'</td>'
         + '<td><span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'an':'SCHARF')+'</span></td>'
-        + '<td><button class="sec" onclick="toggleOne(\'' + esc(d.name) + '\',' + (d.dryRun?'false':'true') + ')">'
+        + '<td><button class="sec" onclick="toggleIdx(' + i + ',' + (d.dryRun?'false':'true') + ')">'
         + (d.dryRun?'scharf schalten':'auf dryRun')+'</button></td></tr>';
     }
     h += '</tbody></table>';
@@ -423,6 +437,12 @@ async function reload(){
 async function toggleOne(name, dryRun){
   await api('api/dryrun', {name: name, dryRun: dryRun});
   await reload();
+}
+
+async function toggleIdx(i, dryRun){
+  const d = LAST_DEVICES[i];
+  if (!d) { await reload(); return; }
+  await toggleOne(d.name, dryRun);
 }
 async function toggleAll(dryRun){
   await api('api/dryrun', {dryRun: dryRun});

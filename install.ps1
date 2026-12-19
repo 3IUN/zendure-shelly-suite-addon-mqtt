@@ -61,6 +61,17 @@ foreach ($f in @("addon.py", "wizard.html", "README.md", "LICENSE")) {
   if (Test-Path $src) { Copy-Item $src (Join-Path $Target $f) -Force }
 }
 
+Write-Host "==> UI-Login (Basic Auth)"
+$cfgPath = Join-Path $Target "addon_config.json"
+$uiPw = ""
+if (-not (Test-Path $cfgPath)) {
+  $chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+  $uiPw = -join (1..12 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+  @{ ui = @{ user = "admin"; password = $uiPw; auth = $true } } | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
+} else {
+  try { $uiPw = (Get-Content $cfgPath -Raw | ConvertFrom-Json).ui.password } catch { $uiPw = "" }
+}
+
 Write-Host "==> Firewall"
 foreach ($port in 8790, 8090) {
   New-NetFirewallRule -DisplayName "Zendure MQTT Addon ($port)" -Direction Inbound -LocalPort $port -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
@@ -75,5 +86,6 @@ schtasks /run /tn $Task | Out-Null
 Start-Sleep -Seconds 2
 Write-Host ""
 Write-Host "Fertig. Einrichtungsassistent: http://127.0.0.1:8790/"
+if ($uiPw) { Write-Host "UI-Login: admin / $uiPw   (auch in $cfgPath -> ui.password)" }
 Start-Process "http://127.0.0.1:8790/"
 Read-Host "Enter zum Beenden"

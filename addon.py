@@ -42,6 +42,7 @@ DEFAULT_CONFIG = {
     "setup_done": False,
     "ui_port": 8790,
     "bridge_port": 8090,
+    "ui": {"user": "admin", "password": "", "auth": True},
     "zendure": {"apptoken": "", "userid": 38555},
     "broker": {"host": "127.0.0.1", "port": 1883, "user": "", "password": "", "configured": False},
     "devices": [],
@@ -59,6 +60,7 @@ except Exception:  # paho-mqtt fehlt -> Wizard installiert es
     mqtt = None
 
 LOCK = threading.Lock()
+RUNTIME = {"ui_port": 8790, "bridge_port": 8090}
 SF_HAKEY = "C*dafwArEOXK"
 USER_ID = 38555     # Standard-userId (wie im alten Zendure-HA; vom Cloud-Broker gesehen)
 
@@ -95,7 +97,7 @@ def load_config():
         for k in ("setup_done", "ui_port", "bridge_port"):
             if k in data:
                 cfg[k] = data[k]
-        for k in ("zendure", "broker"):
+        for k in ("zendure", "broker", "ui"):
             if isinstance(data.get(k), dict):
                 cfg[k].update(data[k])
         if isinstance(data.get("devices"), list):
@@ -294,8 +296,11 @@ def on_mqtt_message(client, userdata, msg):
             now = time.time()
             if now - float(d.get("_autoModelAt", 0)) > 60:
                 d["_autoModelAt"] = now
-                _publish_cmd(d, "properties/write", {"properties": {"autoModel": 0}})
-                log("Hyper %s: autoModel war %s -> auf 0 gesetzt" % (d["name"], props.get("autoModel")))
+                if d.get("dryRun", True):
+                    log("[DRYRUN] %s: autoModel waere 0 (war %s) - nicht gesendet" % (d["name"], props.get("autoModel")))
+                else:
+                    _publish_cmd(d, "properties/write", {"properties": {"autoModel": 0}})
+                    log("Hyper %s: autoModel war %s -> auf 0 gesetzt" % (d["name"], props.get("autoModel")))
     except Exception as e:
         log("MQTT message Fehler: %s" % e)
 
@@ -406,17 +411,20 @@ def mqtt_send_power(d, watts):
     if kind == "hyper":
         # hemsEP zaehlt nur hinter hemsState 1: einmal heben, dann SoC-Grenzen einmal schreiben
         if not d.get("_hemsUp"):
-            d["_hemsUp"] = True
-            _publish_cmd(d, "properties/write", {"properties": {"hemsState": 1}})
-            st = state_for(d["name"]).get("props", {})
-            lim = {}
-            if st.get("socSet") is not None:
-                lim["socSet"] = st["socSet"]
-            if st.get("minSoc") is not None:
-                lim["minSoc"] = st["minSoc"]
-            if lim:
-                _publish_cmd(d, "properties/write", {"properties": lim})
-            log("Hyper %s: hemsState=1 gesetzt" % d["name"])
+            ok, _ = _publish_cmd(d, "properties/write", {"properties": {"hemsState": 1}})
+            if ok:
+                d["_hemsUp"] = True
+                st = state_for(d["name"]).get("props", {})
+                lim = {}
+                if st.get("socSet") is not None:
+                    lim["socSet"] = st["socSet"]
+                if st.get("minSoc") is not None:
+                    lim["minSoc"] = st["minSoc"]
+                if lim:
+                    _publish_cmd(d, "properties/write", {"properties": lim})
+                log("Hyper %s: hemsState=1 gesetzt" % d["name"])
+            else:
+                log("Hyper %s: hemsState konnte nicht gesendet werden - Retry beim naechsten Write" % d["name"])
         if watts < 0:
             args = {"outputPower": 0, "chargePower": -watts, "freq": 0, "mode": 9, "chargeMode": 3}
         else:
@@ -443,15 +451,39 @@ def mqtt_send_power(d, watts):
     return _publish_cmd(d, "properties/write", {"properties": _limits_props(watts)})
 
 
+def _power_watts(d, props):
+    """Aus (evtl. unvollstaendigen) acMode/outputLimit/inputLimit den Setzpunkt in W ableiten.
+    + = entladen (Export), - = laden. Fehlende Felder kommen aus dem letzten Report."""
+    st = state_for(d["name"]).get("props", {})
+
+    def iv(v, default=0):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+
+    have_ac = "acMode" in props
+    have_out = "outputLimit" in props
+    have_in = "inputLimit" in props
+    if have_ac:
+        ac = iv(props.get("acMode"), 1)
+        if ac == 2:
+            return iv(props.get("outputLimit", st.get("outputLimit", 0)))
+        return -iv(props.get("inputLimit", st.get("inputLimit", 0)))
+    if have_out and not have_in:
+        return iv(props.get("outputLimit"))
+    if have_in and not have_out:
+        return -iv(props.get("inputLimit"))
+    # beide ohne acMode: Vorzeichen entscheidet (wie _limits)
+    out = iv(props.get("outputLimit"))
+    inp = iv(props.get("inputLimit"))
+    return out if out else -inp
+
+
 def mqtt_publish_write(d, props):
     """zenSDK-Write ({acMode/outputLimit/inputLimit/...}) -> geraetespezifischer MQTT-Befehl."""
     if any(k in props for k in ("acMode", "outputLimit", "inputLimit")):
-        ac = int(props.get("acMode", 1) or 0)
-        if ac == 2:
-            watts = int(props.get("outputLimit", 0) or 0)
-        else:
-            watts = -int(props.get("inputLimit", 0) or 0)
-        return mqtt_send_power(d, watts)
+        return mqtt_send_power(d, _power_watts(d, props))
     # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
     res = _publish_cmd(d, "properties/write", {"properties": props})
     # Hyper: HEMS hat eigene SoC-Kopien -> 2 s nach minSoc/socSet-Write fetchHems nachschieben
@@ -834,7 +866,7 @@ def find_controller_dir():
 
 
 def controller_entries():
-    bp = int(CONFIG.get("bridge_port") or 8090)
+    bp = int(RUNTIME.get("bridge_port") or CONFIG.get("bridge_port") or 8090)
     devs = []
     for d in CONFIG.get("devices", []):
         devs.append({
@@ -899,19 +931,18 @@ def broker_setup(port=1883):
     LINUX_CERT_DIR = "/etc/mosquitto/certs"
     LINUX_CERT = LINUX_CERT_DIR + "/zendure-addon.crt"
     LINUX_KEY = LINUX_CERT_DIR + "/zendure-addon.key"
-    conf_text = (
-        "# zendure-addon-mqtt (automatisch erzeugt)\n"
-        "allow_anonymous true\n"
-        "password_file %s\n"
-        "\n"
-        "listener %d 0.0.0.0\n"
-        "\n"
-        "# Hyper 2000 (AC >= 2.1.17 / Master >= 2.1.47) spricht lokal nur noch TLS 8883\n"
-        "listener 8883 0.0.0.0\n"
-        "cafile %s\n"
-        "certfile %s\n"
-        "keyfile %s\n"
-    )
+    def _conf_text(passwd_path, port_, ca, crt_, key_):
+        pw = ("password_file %s\n" % passwd_path) if passwd_path else ""
+        return ("# zendure-addon-mqtt (automatisch erzeugt)\n"
+                "allow_anonymous true\n" + pw +
+                "\n"
+                "listener %d 0.0.0.0\n"
+                "\n"
+                "# Hyper 2000 (AC >= 2.1.17 / Master >= 2.1.47) spricht lokal nur noch TLS 8883\n"
+                "listener 8883 0.0.0.0\n"
+                "cafile %s\n"
+                "certfile %s\n"
+                "keyfile %s\n") % (port_, ca, crt_, key_)
     if IS_WIN:
         base = r"C:\Program Files\mosquitto"
         if not os.path.isdir(base):
@@ -926,7 +957,7 @@ def broker_setup(port=1883):
                      "-keyout", key, "-out", crt, "-subj", "/CN=zendure-addon",
                      "-addext", "subjectAltName=DNS:zendure-addon,DNS:localhost,IP:127.0.0.1"], timeout=60)
         with open(conf, "w", encoding="utf-8") as f:
-            f.write(conf_text % (passwd, port, crt, crt, key))
+            f.write(_conf_text(passwd if pw_lines else "", port, crt, crt, key))
         try:
             with open(inc, "r", encoding="utf-8", errors="replace") as f:
                 main = f.read()
@@ -962,7 +993,7 @@ def broker_setup(port=1883):
             log("mosquitto_passwd nicht verfuegbar: %s" % out)
     conf = os.path.join(tempfile.gettempdir(), "zendure-addon.conf")
     with open(conf, "w", encoding="utf-8") as f:
-        f.write(conf_text % ("/etc/mosquitto/zendure-addon.passwd", port, LINUX_CERT, LINUX_CERT, LINUX_KEY))
+        f.write(_conf_text("/etc/mosquitto/zendure-addon.passwd" if pw_lines else "", port, LINUX_CERT, LINUX_CERT, LINUX_KEY))
     cmd = priv_cmd(["broker-apply", conf, passwd])
     if cmd is None:
         return False, "keine root-Rechte (install.sh mit sudo starten)"
@@ -988,6 +1019,31 @@ class UIHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _authed(self):
+        """Basic Auth (ui.user / ui.password); ui.auth=false schaltet sie ab."""
+        ui = CONFIG.get("ui") or {}
+        if ui.get("auth") is False:
+            return True
+        pw = ui.get("password") or ""
+        if not pw:
+            return True
+        h = self.headers.get("Authorization") or ""
+        if h.startswith("Basic "):
+            try:
+                u, p = base64.b64decode(h[6:]).decode("utf-8", "replace").split(":", 1)
+            except Exception:
+                return False
+            return u == (ui.get("user") or "admin") and p == pw
+        return False
+
+    def _deny(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Zendure Add-on"')
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "13")
+        self.end_headers()
+        self.wfile.write(b"Auth required")
+
     def _json(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -1007,6 +1063,8 @@ class UIHandler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        if not self._authed():
+            return self._deny()
         path = self.path.split("?", 1)[0].strip("/")
         if path == "" or path == "wizard":
             try:
@@ -1039,10 +1097,14 @@ class UIHandler(BaseHTTPRequestHandler):
                              "report_age": (round(time.time() - st["ts"]) if st["ts"] else None),
                              "soc": st["props"].get("electricLevel"),
                              "ts": st["ts"]})
-            return self._json(200, {"devices": devs, "mqtt": MQTT_CONNECTED, "stats": STATS})
+            return self._json(200, {"devices": devs, "mqtt": MQTT_CONNECTED, "stats": STATS,
+                                    "bridge_port": RUNTIME.get("bridge_port"),
+                                    "ui_port": RUNTIME.get("ui_port")})
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._authed():
+            return self._deny()
         path = self.path.split("?", 1)[0].strip("/")
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
@@ -1182,6 +1244,13 @@ def main():
     # Ports aus Config/Env
     ui_port = int(os.environ.get("ADDON_UI_PORT") or CONFIG.get("ui_port") or 8790)
     br_port = int(os.environ.get("ADDON_BRIDGE_PORT") or CONFIG.get("bridge_port") or 8090)
+    RUNTIME["ui_port"], RUNTIME["bridge_port"] = ui_port, br_port
+    ui = CONFIG.setdefault("ui", {})
+    if ui.get("auth") is not False and not ui.get("password"):
+        import secrets
+        ui["password"] = secrets.token_urlsafe(9)
+        save_config()
+        log("UI-Login: %s / %s   (bitte merken - steht auch in addon_config.json)" % (ui.get("user") or "admin", ui["password"]))
     log("Zendure MQTT Add-on startet (UI %d, Bridge %d)" % (ui_port, br_port))
     serve(br_port, FacadeHandler)
     if mqtt is not None and CONFIG.get("devices"):

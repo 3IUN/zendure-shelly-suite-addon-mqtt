@@ -48,6 +48,25 @@ for f in addon.py wizard.html README.md LICENSE .gitignore; do
   [ -f "$SRC/$f" ] && install -m 0644 -o "$USER_REAL" "$SRC/$f" "$TARGET/$f"
 done
 
+# UI-Login (Basic Auth) einmalig anlegen, falls noch keine Config da ist
+if [ ! -f "$TARGET/addon_config.json" ]; then
+  PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(9))')"
+  python3 - "$TARGET/addon_config.json" "$PW" <<'PYEOF'
+import json, sys
+p, pw = sys.argv[1], sys.argv[2]
+json.dump({"ui": {"user": "admin", "password": pw, "auth": True}}, open(p, "w"))
+PYEOF
+  chown "$USER_REAL" "$TARGET/addon_config.json"
+fi
+UI_PW="$(python3 - "$TARGET/addon_config.json" <<'PYEOF'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("ui", {}).get("password", ""))
+except Exception:
+    print("")
+PYEOF
+)"
+
 echo "==> systemd-Unit"
 cat > "$UNIT" <<EOF
 [Unit]
@@ -74,3 +93,6 @@ echo
 echo "Fertig."
 echo "Einrichtungsassistent: http://${IP:-<PI-IP>}:8790/"
 echo "(Bridge-Port: 8090)"
+if [ -n "$UI_PW" ]; then
+  echo "UI-Login: admin / $UI_PW   (auch in $TARGET/addon_config.json -> ui.password)"
+fi
