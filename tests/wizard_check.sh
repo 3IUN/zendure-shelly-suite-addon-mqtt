@@ -22,7 +22,7 @@ fi
 
 TMP="$(mktemp -d)"
 cp addon.py wizard.html "$TMP/"
-echo '{"setup_done": false}' > "$TMP/addon_config.json"
+echo '{"setup_done": false, "ui": {"auth": false}}' > "$TMP/addon_config.json"
 (cd "$TMP" && ADDON_UI_PORT=18793 ADDON_BRIDGE_PORT=18093 nohup python3 addon.py >"$TMP/addon.log" 2>&1 &
  echo $! > "$TMP/pid")
 sleep 2
