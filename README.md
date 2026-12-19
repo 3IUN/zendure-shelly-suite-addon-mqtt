@@ -173,11 +173,21 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
 | `zendure-addon-helper` | Root-Helper für die Install-Buttons (Linux) |
 | `addon_config.json` | entsteht beim Assistenten — **nicht ins Git** |
 
+## Zugriffsschutz (UI/API)
+
+Das Add-on läuft im LAN auf Port 8790 (UI+API) und 8090 (zenSDK-Fassade). **UI und API sind
+durch HTTP-Basic-Auth geschützt** (`ui.user`/`ui.password` in `addon_config.json`, Standard-User `admin`).
+Das Passwort wird bei der Installation erzeugt und ausgegeben (`install.sh`/`install.ps1`), es steht
+in `addon_config.json` unter `ui.password`; beim ersten Start ohne Passwort wird eines erzeugt und ins Log geschrieben.
+Abschalten (nur in vertrauenswürdigem Netz): `"ui": {"auth": false}`.
+Die Bridge (Port 8090) hat bewusst keine Auth — sie ist für den Controller gedacht.
+
 ## Tests
 
 ```bash
 ./tests/wizard_check.sh     # JS-Syntax + Headless-Chromium: Assistent laedt, Steps schalten, Check schreibt
 python3 tests/mdns_test.py  # mDNS-Suche mit Mock-Responder (_mqtt._tcp)
+python3 tests/unit_test.py   # Logik-Tests (Teil-Writes, hemsState, dryRun-autoModel, broker_conf, Ports)
 ```
 (Headless-Teil wird uebersprungen, wenn kein chromium installiert ist.)
 
