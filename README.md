@@ -100,34 +100,27 @@ Der Controller holt `…/<name>/properties/report` und schreibt
 
 ## Befehle je Gerätetyp (Übersetzung)
 
-Das Add-on nimmt zenSDK-Writes vom Controller an (`acMode`, `outputLimit`, `inputLimit`) und
-übersetzt sie in den passenden MQTT-Befehl (wie Zendure-HA):
+Das Add-on nimmt zenSDK-Writes vom Controller an (`acMode`, `outputLimit`, `inputLimit`, ggf. `smartMode`)
+und übersetzt sie in den passenden MQTT-Befehl — Befehlsformen wie im aktuellen
+Zendure-HA (V2: `devices/hyper2000.py`, `aio2400.py`, `ace1500.py`, `hub2000.py`):
 
-- **Hyper 2000** (`gDa3tb` / `B3Dxda` / `ja72u0`): einmal `properties/write {"hemsState":1}` + SoC-Grenzen,
-  dann `function/invoke` → `hemsEP` mit `outputPower` (entladen) bzw. `chargePower`/`chargeMode:3` (laden), `mode:9`
-- **AIO 2400 / Ace 1500** (`ywf7hv` / `8bm93h`): `function/invoke` → `deviceAutomation` mit
-  `autoModel:8`, `autoModelValue: {chargingType, chargingPower, freq, outPower}`
-- **Hub 1200 / 2000** (`73bkTV` / `a8yh63`): `function/invoke` → `deviceAutomation`, `autoModelValue` als Zahl
-  (netz-laden geht beim Hub nur über ein ACE → wird 0)
-- **Standard / SolarFlow** (sonst): `properties/write` mit `acMode/outputLimit/inputLimit` (wie zenSDK-`_limits`)
+- **Hyper 2000** (`gDa3tb` / `B3Dxda` / `ja72u0`): `function/invoke` → `deviceAutomation`
+  - Laden: `autoModelProgram 1`, `chargingType 1`, `chargingPower` (+), `price 2`, `prices [1×24]`, `autoModel 8`
+  - Entladen: `autoModelProgram 2`, `outPower`, `autoModel 8`
+  - Aus: `autoModelProgram 0`, `autoModel 0`, alles 0
+  - `"hyper_proto": "hemsep"` im Geräte-Eintrag → altes Verfahren (Zendure-HA v1): `hemsState 1` + `function/invoke hemsEP` (`outputPower` / `chargePower`, `mode 9`)
+- **AIO 2400** (`ywf7hv`): Entladen `deviceAutomation` (Programm 2, `outPower`); **kein AC-Laden** → negativer Sollwert = Standby (Programm 0)
+- **ACE 1500** (`8bm93h`):
+  - gebunden (`bindSn` im Report ≠ `-1`): `deviceAutomation` (chargingPower/outPower)
+  - **standalone**: `autoModel 0` + direkter `properties/write {"inputLimit": …}` (50-W-Schritte, max. 1 Write/30 s — schont Flash); Entladen nicht unterstützt
+- **Hub 1200 / 2000** (`73bkTV` / `a8yh63`): Entladen `deviceAutomation` mit Zahl (`autoModelValue`), Laden nur über ein gebundenes ACE (sonst Standby)
+- **Standard / SolarFlow** (sonst): `properties/write` — die Props der Suite werden durchgereicht (inkl. `smartMode` und `acMode: 1` für Standby)
 
-Alle Befehle tragen den Zendure-Umschlag `messageId`, `timestamp`, `deviceId`.
-Der Typ steckt in `prodkey`/`product`; überschreibbar mit `"kind": "hyper|aio|ace|hub|solarflow"` im Geräte-Eintrag.
-Hyper: meldet der Report `autoModel != 0` (Geräteautomatik/Meter), setzt das Add-on automatisch `autoModel: 0`.
-
-## Protokoll-Antworten und Sonderfälle
-
-Wenn ein Gerät am eigenen Broker hängt, antwortet ihm das Add-on zusätzlich:
-
-- `register` → `iot/<prodkey>/<deviceId>/register/replay` mit `{token, result:0, params:{result:0, token, userId}}` (nicht retained!)
-- `time-sync` → `iot/<prodkey>/<deviceId>/time-sync/reply` mit `{zoneOffset, timestamp, userId, messageId}`
-- `properties/energy` (1,5-s-Report): `chargePower` → `gridInputPower`, `outputPower` → `outputHomePower`
-- **Hyper:** 2 s nach einem `minSoc`/`socSet`-Write → `function/invoke` `fetchHems`
-- **Hub:** Laden geht an das per `bindSn` gebundene ACE (wenn vorhanden, sonst 0)
-- `function/invoke/reply` mit passender `messageId` → „Befehl bestaetigt" im Log
-
-`userId` in den Antworten: Standard **38555** (wie im alten Zendure-HA). Im Assistenten
-(Feld „userId") oder in `addon_config.json` unter `zendure.userid` änderbar.
+Alle Befehle tragen `messageId`, `timestamp`, `deviceId`. Typ über `prodkey`/`product`
+(überschreibbar mit `"kind": "hyper|aio|ace|hub|solarflow"`).
+Hyper: `autoModel != 0` im Report → automatisch `autoModel: 0` (bei dryRun nur geloggt).
+Die vom Add-on an den Controller übergebenen Limits (`maxOutput`/`maxInputPower`) kommen aus der
+Modell-Tabelle (z. B. SF800Pro2 800/1000, Hyper 1200/1200, Hub 1200/0).
 
 ## MQTT-Topics
 
@@ -181,6 +174,8 @@ Das Passwort wird bei der Installation erzeugt und ausgegeben (`install.sh`/`ins
 in `addon_config.json` unter `ui.password`; beim ersten Start ohne Passwort wird eines erzeugt und ins Log geschrieben.
 Abschalten (nur in vertrauenswürdigem Netz): `"ui": {"auth": false}`.
 Die Bridge (Port 8090) hat bewusst keine Auth — sie ist für den Controller gedacht.
+Basic Auth läuft über **HTTP (unverschlüsselt)** — das Add-on ist fürs Heim-LAN gedacht, nicht ans Internet
+exponieren (kein Port-Forwarding auf 8790/8090).
 
 ## Tests
 

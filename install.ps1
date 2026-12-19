@@ -7,8 +7,8 @@
 #   * Admin-Rechte (UAC) anfordern
 #   * Python/Pakete prüfen (paho-mqtt), Mosquitto prüfen/installieren (winget)
 #   * Dateien nach C:\zendure\addon-mqtt kopieren
-#   * Aufgabe als SYSTEM einrichten (Start bei Boot) + Firewall-Regeln (8790, 8090)
-#   * Assistent im Browser öffnen: http://127.0.0.1:8790/
+#   * Aufgabe als SYSTEM einrichten (Start bei Boot) + Firewall-Regeln (Ports aus addon_config.json)
+#   * Assistent im Browser öffnen: http://127.0.0.1:<ui_port>/
 $ErrorActionPreference = "Stop"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -67,25 +67,35 @@ $uiPw = ""
 if (-not (Test-Path $cfgPath)) {
   $chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
   $uiPw = -join (1..12 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
-  @{ ui = @{ user = "admin"; password = $uiPw; auth = $true } } | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
+  $json = @{ ui = @{ user = "admin"; password = $uiPw; auth = $true } } | ConvertTo-Json
+  # ohne BOM schreiben (PowerShell 5 "Set-Content -Encoding UTF8" schreibt ein BOM, das Python stoert)
+  [IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 } else {
   try { $uiPw = (Get-Content $cfgPath -Raw | ConvertFrom-Json).ui.password } catch { $uiPw = "" }
 }
 
+# Ports aus der Config (falls gesetzt), sonst Standard
+$uiPort = 8790; $bridgePort = 8090
+try {
+  $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+  if ($cfgObj.ui_port) { $uiPort = [int]$cfgObj.ui_port }
+  if ($cfgObj.bridge_port) { $bridgePort = [int]$cfgObj.bridge_port }
+} catch { }
+
 Write-Host "==> Firewall"
-foreach ($port in 8790, 8090) {
+foreach ($port in ($uiPort, $bridgePort | Select-Object -Unique)) {
   New-NetFirewallRule -DisplayName "Zendure MQTT Addon ($port)" -Direction Inbound -LocalPort $port -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
 }
 
 Write-Host "==> Aufgabe als SYSTEM (Start bei Boot)"
 $pyw = $py
-$tr = "cmd /c cd /d `"$Target`" && `"$pyw`" addon.py"
+$tr = "cmd /c set `"ADDON_UI_PORT=$uiPort`" && set `"ADDON_BRIDGE_PORT=$bridgePort`" && cd /d `"$Target`" && `"$pyw`" addon.py"
 schtasks /create /tn $Task /tr $tr /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
 schtasks /run /tn $Task | Out-Null
 
 Start-Sleep -Seconds 2
 Write-Host ""
-Write-Host "Fertig. Einrichtungsassistent: http://127.0.0.1:8790/"
+Write-Host "Fertig. Einrichtungsassistent: http://127.0.0.1:$uiPort/"
 if ($uiPw) { Write-Host "UI-Login: admin / $uiPw   (auch in $cfgPath -> ui.password)" }
-Start-Process "http://127.0.0.1:8790/"
+Start-Process "http://127.0.0.1:$uiPort/"
 Read-Host "Enter zum Beenden"

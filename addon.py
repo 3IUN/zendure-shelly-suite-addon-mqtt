@@ -92,7 +92,7 @@ def load_config():
     global CONFIG
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:   # utf-8-sig: toleriert Windows-BOM
             data = json.load(f)
         for k in ("setup_done", "ui_port", "bridge_port"):
             if k in data:
@@ -405,11 +405,45 @@ def _limits_props(watts):
     return {"acMode": 2, "outputLimit": watts, "inputLimit": 0}
 
 
+def _auto_off(d):
+    """deviceAutomation 'aus' (autoModel 0) - Standby/Power-off (wie Zendure-HA V2 power_off)."""
+    return _publish_cmd(d, "function/invoke", {
+        "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
+        "arguments": [{"autoModelProgram": 0,
+                       "autoModelValue": {"chargingType": 0, "chargingPower": 0, "freq": 0, "outPower": 0},
+                       "msgType": 1, "autoModel": 0}]})
+
+
+def _ace_is_paired(d):
+    """ACE 1500: an einen Hub gebunden? (bindSn aus dem Report, nicht leer/'-1')"""
+    st = state_for(d["name"]).get("props", {})
+    b = str(st.get("bindSn", "") or "").strip()
+    return bool(b) and b != "-1"
+
+
+def _da(d, program, value, auto_model):
+    return _publish_cmd(d, "function/invoke", {
+        "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
+        "arguments": [{"autoModelProgram": program, "autoModelValue": value,
+                       "msgType": 1, "autoModel": auto_model}]})
+
+
 def mqtt_send_power(d, watts):
-    """Setzpunkt (W, + entladen / - laden) in den geraetespezifischen MQTT-Befehl uebersetzen."""
+    """Setzpunkt (W, + entladen / - laden) in den geraetespezifischen MQTT-Befehl uebersetzen.
+    Befehlsformen wie im aktuellen Zendure-HA (V2: devices/hyper2000.py, aio2400.py,
+    ace1500.py, hub2000.py). Hyper: standardmaessig deviceAutomation; mit
+    "hyper_proto": "hemsep" laesst sich das alte hemsEP-Verfahren (Zendure-HA v1) nutzen."""
     kind = device_kind(d)
-    if kind == "hyper":
-        # hemsEP zaehlt nur hinter hemsState 1: einmal heben, dann SoC-Grenzen einmal schreiben
+
+    if kind == "hyper" and d.get("hyper_proto") != "hemsep":
+        if watts < 0:
+            return _da(d, 1, {"chargingType": 1, "price": 2, "chargingPower": -watts,
+                              "prices": [1] * 24, "outPower": 0, "freq": 0}, 8)
+        if watts > 0:
+            return _da(d, 2, {"chargingType": 0, "chargingPower": 0, "freq": 0, "outPower": watts}, 8)
+        return _auto_off(d)
+
+    if kind == "hyper":   # altes Verfahren (Zendure-HA v1): hemsEP hinter hemsState 1
         if not d.get("_hemsUp"):
             ok, _ = _publish_cmd(d, "properties/write", {"properties": {"hemsState": 1}})
             if ok:
@@ -430,23 +464,56 @@ def mqtt_send_power(d, watts):
         else:
             args = {"outputPower": watts, "chargePower": 0, "freq": 0, "mode": 9}
         return _publish_cmd(d, "function/invoke", {"function": "hemsEP", "arguments": args})
-    if kind in ("aio", "ace", "legacy"):
-        val = {"chargingType": 1 if watts < 0 else 0, "chargingPower": max(0, -watts),
-               "freq": 0, "outPower": max(0, watts)}
-        return _publish_cmd(d, "function/invoke", {
-            "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
-            "arguments": [{"autoModelProgram": 2, "autoModelValue": val, "msgType": 1, "autoModel": 8}]})
+
+    if kind == "aio":
+        # AIO 2400: kein AC-Laden (Zendure-HA: charge -> 0)
+        if watts < 0:
+            log("AIO %s: AC-Laden nicht unterstuetzt -> Standby" % d["name"])
+            return _auto_off(d)
+        if watts == 0:
+            return _auto_off(d)
+        return _da(d, 2, {"chargingType": 0, "chargingPower": 0, "freq": 0, "outPower": watts}, 8)
+
+    if kind == "ace":
+        if _ace_is_paired(d):
+            # paired (Hub steuert): deviceAutomation mit chargingPower/outPower
+            if watts < 0:
+                return _da(d, 2, {"chargingType": 1, "chargingPower": -watts, "freq": 0, "outPower": 0}, 8)
+            if watts > 0:
+                return _da(d, 2, {"chargingType": 0, "chargingPower": 0, "freq": 0, "outPower": watts}, 8)
+            return _auto_off(d)
+        # standalone: autoModel 0 + direkter inputLimit-Write (50-W-Schritte, 30 s Throttle; schont Flash)
+        target = int(-watts) if watts < 0 else 0     # Entladen wird nicht unterstuetzt
+        target = (target // 50) * 50
+        now = time.time()
+        if d.get("_ace_il") == target:
+            return True, "unveraendert"
+        if d.get("_ace_il") is not None and now - float(d.get("_ace_t", 0)) < 30:
+            log("ACE %s: inputLimit %s W (30-s-Throttle) - uebersprungen" % (d["name"], target))
+            return True, "throttled"
+        _auto_off(d)
+        ok, info = _publish_cmd(d, "properties/write", {"properties": {"inputLimit": target}})
+        if ok:
+            d["_ace_il"], d["_ace_t"] = target, now
+        return ok, info
+
     if kind == "hub":
-        # Hub 1200/2000: deviceAutomation mit Zahl; Laden laeuft ueber ein per bindSn gebundenes ACE
         if watts < 0:
             ace = _find_bound_ace(d)
             if ace is not None:
                 return mqtt_send_power(ace, watts)
-            watts = 0        # kein ACE gebunden -> Laden nicht moeglich
-        val = max(0, watts)
-        return _publish_cmd(d, "function/invoke", {
-            "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
-            "arguments": [{"autoModelProgram": 2, "autoModelValue": val, "msgType": 1, "autoModel": 8}]})
+            return _auto_off(d)                 # Hub kann nicht AC-laden
+        if watts == 0:
+            return _auto_off(d)
+        return _da(d, 2, watts, 8)              # Zahl (kein Objekt) wie V2 hub2000.py
+
+    if kind == "legacy":
+        if watts == 0:
+            return _auto_off(d)
+        val = {"chargingType": 1 if watts < 0 else 0, "chargingPower": max(0, -watts),
+               "freq": 0, "outPower": max(0, watts)}
+        return _da(d, 2, val, 8)
+
     # Standard (SolarFlow 800/2400 u. a. ueber MQTT): properties/write wie zenSDK
     return _publish_cmd(d, "properties/write", {"properties": _limits_props(watts)})
 
@@ -483,6 +550,19 @@ def _power_watts(d, props):
 def mqtt_publish_write(d, props):
     """zenSDK-Write ({acMode/outputLimit/inputLimit/...}) -> geraetespezifischer MQTT-Befehl."""
     if any(k in props for k in ("acMode", "outputLimit", "inputLimit")):
+        if device_kind(d) == "solarflow":
+            # Standard/SolarFlow: Props moeglichst unveraendert durchreichen (inkl. smartMode,
+            # acMode 1 fuer Standby) - die Suite sendet den fertigen zenSDK-Befehl.
+            p = {}
+            for k in ("acMode", "outputLimit", "inputLimit", "smartMode"):
+                if k in props:
+                    p[k] = props[k]
+            if "acMode" not in p:
+                w = _power_watts(d, props)
+                p["acMode"] = 2 if w > 0 else 1
+                p["outputLimit"] = max(0, w)
+                p["inputLimit"] = max(0, -w)
+            return _publish_cmd(d, "properties/write", {"properties": p})
         return mqtt_send_power(d, _power_watts(d, props))
     # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
     res = _publish_cmd(d, "properties/write", {"properties": props})
@@ -865,16 +945,35 @@ def find_controller_dir():
     return None
 
 
+# maxOutput / maxInputPower je prodkey (aus Zendure-HA PRODUCTS; pwr_max / |pwr_min|)
+PROD_LIMITS = {
+    "bc8b7f": (2400, 2400), "5fg27j": (2400, 2400), "2qe7c9": (2400, 2400),
+    "65174u": (1600, 1600), "64174u": (1600, 1600),
+    "a4ss5p": (800, 1000), "b1nhmc": (800, 1000), "n8sky9": (800, 1000),
+    "r3mn8u": (800, 1000), "nvyeqm": (800, 1000), "8n77v3": (800, 800),
+    "gvvy0c": (3600, 3600), "1hjus4": (3600, 3600), "k50hwq": (3600, 3600),
+    "g0wyvd": (3000, 3000), "x778j3": (3600, 3600), "xmj71c": (3600, 3600), "1v6tyt": (3600, 3600),
+    "gda3tb": (1200, 1200), "b3dxda": (1200, 1200), "ja72u0": (1200, 1200),
+    "73bktv": (1200, 0), "a8yh63": (1200, 0), "ywf7hv": (1200, 0), "8bm93h": (800, 900),
+}
+
+
+def _dev_limits(d):
+    k = str(d.get("prodkey") or "").strip().lower()
+    return PROD_LIMITS.get(k, (1200, 1200))
+
+
 def controller_entries():
     bp = int(RUNTIME.get("bridge_port") or CONFIG.get("bridge_port") or 8090)
     devs = []
     for d in CONFIG.get("devices", []):
+        mo, mi = _dev_limits(d)
         devs.append({
             "ip": "127.0.0.1:%d/%s" % (bp, d["name"]),
             "label": d.get("label") or d.get("name"),
             "minSoc": 10, "maxSoc": 100,
             "dischargeAllowed": True, "reverse": True,
-            "maxInputPower": 1200, "maxOutput": 1200,
+            "maxInputPower": mi, "maxOutput": mo,
             "inputLimit": 0, "dryRun": False, "watch": True,
         })
     return devs

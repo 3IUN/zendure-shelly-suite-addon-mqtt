@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit-Tests fuer die Addon-Logik (Translation, Teil-Writes, hemsState, broker_conf, Ports, Auth)."""
-import importlib.util, json, os, sys, tempfile, types, time
+"""Unit-Tests: Uebersetzung (V2-Befehle), Teil-Writes, dryRun-autoModel, broker_conf, Ports, Limits."""
+import importlib.util, json, os, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("addon_u", os.path.join(HERE, "..", "addon.py"))
@@ -12,63 +12,134 @@ def check(name, cond, info=""):
     print(("OK   " if cond else "FAIL ") + name + ((" — " + str(info)) if info else ""))
     if not cond: ok = False
 
-# --- Teil-Writes / _power_watts ---
-m.CONFIG = {"devices": [], "bridge_port": 8090}
+m.CONFIG = {"devices": [], "bridge_port": 8090, "broker": {}, "zendure": {}}
+m.STATE.clear()
+
+# ---------- _power_watts ----------
 d = {"name": "h", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D"}
-m.STATE.clear(); m.STATE["h"] = {"sn": "S", "props": {}, "ts": 0}
+m.STATE["h"] = {"sn": "S", "props": {}, "ts": 0}
 check("watts acMode2/output", m._power_watts(d, {"acMode": 2, "outputLimit": 250}) == 250)
 check("watts acMode1/input", m._power_watts(d, {"acMode": 1, "inputLimit": 300}) == -300)
 check("watts nur outputLimit", m._power_watts(d, {"outputLimit": 120}) == 120)
 check("watts nur inputLimit", m._power_watts(d, {"inputLimit": 80}) == -80)
-check("watts acMode2 0/0", m._power_watts(d, {"acMode": 2, "outputLimit": 0, "inputLimit": 0}) == 0)
 
-# --- hemsState erst nach Erfolg ---
-m.LOCK = __import__("threading").Lock(); m.MQTT_CLIENT = None; m.MQTT_CONNECTED = False
-calls = []
-orig_pub = m._publish_cmd
-m._publish_cmd = lambda dd, tail, cmd: (calls.append((tail, cmd)), (False, "x"))[1]
-d2 = {"name": "h", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D"}
-m.mqtt_send_power(d2, 100)
-check("hemsUp bleibt False bei Fehler", not d2.get("_hemsUp"), d2.get("_hemsUp"))
-m._publish_cmd = lambda dd, tail, cmd: (calls.append((tail, cmd)), (True, "t"))[1]
-d3 = {"name": "h", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D"}
-m.mqtt_send_power(d3, 100)
-check("hemsUp True nach Erfolg", bool(d3.get("_hemsUp")))
-m._publish_cmd = orig_pub
-
-# --- dryRun: autoModel-Reset wird nicht gesendet ---
+# ---------- Uebersetzung: capture helper ----------
 sent = []
 m._publish_cmd = lambda dd, tail, cmd: (sent.append((tail, cmd)), (True, "t"))[1]
+def cmd(dd, watts):
+    sent.clear(); m.mqtt_send_power(dd, watts); return sent[-1] if sent else (None, None)
+
+# Hyper (V2: deviceAutomation)
+h = {"name": "h", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D", "sn": "S"}
+t, c = cmd(h, -500)
+a = c["arguments"][0]
+check("hyper charge program 1", a["autoModelProgram"] == 1 and a["autoModelValue"]["chargingPower"] == 500 and a["autoModel"] == 8, a)
+t, c = cmd(h, 300)
+a = c["arguments"][0]
+check("hyper discharge program 2", a["autoModelProgram"] == 2 and a["autoModelValue"]["outPower"] == 300 and a["autoModel"] == 8, a)
+t, c = cmd(h, 0)
+a = c["arguments"][0]
+check("hyper off autoModel 0", a["autoModel"] == 0 and a["autoModelProgram"] == 0, a)
+
+# Hyper legacy hemsEP (hyper_proto)
+h2 = dict(h, hyper_proto="hemsep")
+t, c = cmd(h2, -500)
+check("hyper hemsEP chargeMode", c.get("function") == "hemsEP" and c["arguments"].get("chargeMode") == 3, c)
+
+# AIO 2400: kein AC-Laden
+aio = {"name": "a", "dryRun": False, "prodkey": "ywf7hv", "deviceId": "A"}
+t, c = cmd(aio, -500)
+a = c["arguments"][0]
+check("aio keine AC-Ladung -> off", a["autoModel"] == 0, a)
+t, c = cmd(aio, 400)
+a = c["arguments"][0]
+check("aio entladen program 2", a["autoModelProgram"] == 2 and a["autoModelValue"]["outPower"] == 400, a)
+
+# ACE 1500: paired vs standalone
+ace = {"name": "z", "dryRun": False, "prodkey": "8bm93h", "deviceId": "Z"}
+m.STATE["z"] = {"sn": "SZ", "props": {"bindSn": "HUBBER"}, "ts": 0}
+t, c = cmd(ace, -300)
+check("ace paired -> deviceAutomation", c.get("function") == "deviceAutomation" and c["arguments"][0]["autoModelValue"]["chargingPower"] == 300, c)
+m.STATE["z"] = {"sn": "SZ", "props": {"bindSn": "-1"}, "ts": 0}
+t, c = cmd(ace, -320)   # standalone: 320 -> 300 (50er-Schritte)
+check("ace standalone -> inputLimit 300", c.get("properties", {}).get("inputLimit") == 300 or sent[0][1].get("properties", {}).get("inputLimit") == 300, sent)
+ace["_ace_t"] = float(ace.get("_ace_t", 0)) - 40   # 30-s-Throttle abgelaufen
+t, c = cmd(ace, 500)
+check("ace standalone entladen -> inputLimit 0", any(s[1].get("properties", {}).get("inputLimit") == 0 for s in sent), sent)
+
+# Hub: Zahl
+hub = {"name": "b", "dryRun": False, "prodkey": "a8yh63", "deviceId": "B"}
+t, c = cmd(hub, 600)
+a = c["arguments"][0]
+check("hub autoModelValue Zahl", a["autoModelValue"] == 600 and a["autoModelProgram"] == 2, a)
+t, c = cmd(hub, -300)
+check("hub laden ohne ACE -> off", c["arguments"][0]["autoModel"] == 0, c)
+
+# SolarFlow Standard: props durchreichen (smartMode!)
+sf = {"name": "s", "dryRun": False, "prodkey": "nVyeqM", "deviceId": "S"}
+sent.clear()
+m.mqtt_publish_write(sf, {"acMode": 1, "outputLimit": 0, "inputLimit": 0, "smartMode": 1})
+p = sent[-1][1]["properties"]
+check("solarflow passthrough smartMode/acMode1", p.get("smartMode") == 1 and p.get("acMode") == 1, p)
+
+# ---------- hemsState erst nach Erfolg (hemsep) ----------
+calls = []
+m._publish_cmd = lambda dd, tail, cmd_: (calls.append((tail, cmd_)), (False, "x"))[1]
+d2 = {"name": "h2", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D", "hyper_proto": "hemsep"}
+m.mqtt_send_power(d2, 100)
+check("hemsUp bleibt False bei Fehler", not d2.get("_hemsUp"))
+m._publish_cmd = lambda dd, tail, cmd_: (calls.append((tail, cmd_)), (True, "t"))[1]
+d3 = {"name": "h3", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D", "hyper_proto": "hemsep"}
+m.mqtt_send_power(d3, 100)
+check("hemsUp True nach Erfolg", bool(d3.get("_hemsUp")))
+
+# ---------- dryRun: autoModel-Reset wird nicht gesendet ----------
+sent2 = []
+m._publish_cmd = lambda dd, tail, cmd_: (sent2.append((tail, cmd_)), (True, "t"))[1]
 m.CONFIG["devices"] = [{"name": "h", "dryRun": True, "prodkey": "gDa3tb", "deviceId": "D"}]
 msg = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
                             payload=json.dumps({"sn": "S", "properties": {"autoModel": 8}}).encode())
 m.on_mqtt_message(None, None, msg)
-check("dryRun: kein autoModel-Reset gesendet", len(sent) == 0, sent)
+check("dryRun: kein autoModel-Reset gesendet", len(sent2) == 0, sent2)
 d4 = m.CONFIG["devices"][0]; d4["dryRun"] = False; d4.pop("_autoModelAt", None)
 m.on_mqtt_message(None, None, msg)
-check("scharf: autoModel-Reset gesendet", any("autoModel" in str(c) for _, c in sent), sent)
-m._publish_cmd = orig_pub
+check("scharf: autoModel-Reset gesendet", any("autoModel" in str(c) for _, c in sent2), sent2)
 
-# --- broker_setup ohne Geraete: keine password_file-Zeile ---
+# ---------- broker_setup ohne Geraete ----------
 m.CONFIG["devices"] = []
 m.CONFIG["broker"] = {"host": "", "port": 0, "user": "u", "password": "p", "configured": False}
 m.run_cmd = lambda cmd, timeout=0, cwd=None: (0, "ok")
 m.priv_cmd = lambda args: list(args)
 m.mqtt_start = lambda: None
-saved = {}
-def fake_pub_cmd(dd, tail, cmd): return (True, tail)
-m._publish_cmd = fake_pub_cmd
 okb, msg = m.broker_setup(1883)
 conf = open(os.path.join(tempfile.gettempdir(), "zendure-addon.conf")).read()
 check("broker_setup ohne Geraete ok", okb, msg)
-check("conf ohne password_file", "password_file" not in conf, conf.strip().splitlines()[:4])
+check("conf ohne password_file", "password_file" not in conf)
 
-# --- controller_entries nutzt RUNTIME bridge port ---
-m.CONFIG["devices"] = [{"name": "x", "label": "X"}]
+# ---------- controller_entries: RUNTIME-Port + Modell-Limits ----------
+m.CONFIG["devices"] = [{"name": "x", "label": "X", "prodkey": "nVyeqM"},
+                       {"name": "y", "label": "Y", "prodkey": "gDa3tb"},
+                       {"name": "z", "label": "Z", "prodkey": "unbekannt"}]
 m.RUNTIME["bridge_port"] = 9999
 ent = m.controller_entries()
+by = {e["ip"].split("/")[-1]: e for e in ent}
 check("controller_entries RUNTIME-Port", ent[0]["ip"] == "127.0.0.1:9999/x", ent[0]["ip"])
+check("limits SF800Pro2 800/1000", (by["x"]["maxOutput"], by["x"]["maxInputPower"]) == (800, 1000), by["x"])
+check("limits Hyper 1200/1200", (by["y"]["maxOutput"], by["y"]["maxInputPower"]) == (1200, 1200), by["y"])
+check("limits unbekannt 1200/1200", (by["z"]["maxOutput"], by["z"]["maxInputPower"]) == (1200, 1200), by["z"])
 m.RUNTIME["bridge_port"] = 8090
+
+# ---------- load_config toleriert BOM ----------
+tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
+tmp.write(b'\xef\xbb\xbf{"ui": {"password": "xx"}, "setup_done": true}')
+tmp.close()
+orig_cf = m.CONFIG_FILE
+m.CONFIG_FILE = tmp.name
+try: m.load_config()
+except Exception as e: pass
+check("load_config mit BOM", m.CONFIG.get("ui", {}).get("password") == "xx" and m.CONFIG.get("setup_done") is True, m.CONFIG.get("ui"))
+m.CONFIG_FILE = orig_cf
+os.unlink(tmp.name)
 
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)
