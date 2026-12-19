@@ -127,7 +127,9 @@
     <div class="row" style="margin-top:10px">
       <button onclick="setupBroker()">Mosquitto hier einrichten (lokal)</button>
       <button class="sec" onclick="connectBroker()">Externen Broker verwenden (nur verbinden)</button>
+      <button class="sec" onclick="discoverBroker()">Broker suchen (mDNS)</button>
     </div>
+    <div id="brokerFound"></div>
     <div class="msg" id="brokerMsg"></div>
     <div class="row" style="margin-top:12px"><button class="sec" onclick="goto(5)">Weiter</button></div>
   </div>
@@ -299,6 +301,34 @@ async function setupBroker(){
     $('brokerMsg').textContent = (j.ok?'✔ ':'✘ ') + (j.message||'')
       + (j.ok ? (j.connected ? ' · MQTT verbunden' : ' · MQTT noch nicht verbunden') : '');
   } catch(e){ $('brokerMsg').textContent='Fehler: '+e.message; }
+}
+
+async function discoverBroker(){
+  $('brokerMsg').textContent = 'suche per mDNS … (2–3 s)';
+  $('brokerFound').innerHTML = '';
+  try {
+    const j = await api('api/broker/discover', {});
+    if (!j.found || !j.found.length) {
+      $('brokerMsg').textContent = 'kein Broker per mDNS gefunden — Host/Port manuell eintragen.';
+      return;
+    }
+    let h = '<div class="row" style="margin-top:8px">';
+    for (const f of j.found) {
+      const btn = f.service === 'homeassistant'
+        ? esc(f.name || f.host) + ' (Home Assistant) — ' + esc(f.host) + ':' + f.port
+        : esc(f.name || f.host) + ' — ' + esc(f.host) + ':' + f.port;
+      h += '<button class="sec" type="button" onclick="useBroker(\'' + esc(f.host) + '\',' + Number(f.port) + ')">' + btn + '</button>';
+    }
+    h += '</div>';
+    $('brokerFound').innerHTML = h;
+    $('brokerMsg').textContent = j.found.length + ' Treffer — einen anklicken zum Übernehmen.';
+  } catch(e){ $('brokerMsg').textContent = 'Fehler: ' + e.message; }
+}
+
+function useBroker(host, port){
+  $('brokerHost').value = host;
+  $('brokerPort').value = port;
+  $('brokerMsg').textContent = 'übernommen: ' + host + ':' + port + ' — jetzt „Externen Broker verwenden" klicken.';
 }
 
 async function connectBroker(){
