@@ -58,12 +58,28 @@ json.dump({"ui": {"user": "admin", "password": pw, "auth": True}}, open(p, "w"))
 PYEOF
   chown "$USER_REAL" "$TARGET/addon_config.json"
 fi
+chown "$USER_REAL" "$TARGET/addon_config.json"
+chmod 0600 "$TARGET/addon_config.json"
 UI_PW="$(python3 - "$TARGET/addon_config.json" <<'PYEOF'
 import json, sys
 try:
-    print(json.load(open(sys.argv[1])).get("ui", {}).get("password", ""))
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        print(json.load(f).get("ui", {}).get("password", ""))
 except Exception:
     print("")
+PYEOF
+)"
+read -r UI_PORT BRIDGE_PORT <<<"$(python3 - "$TARGET/addon_config.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+    ui, bridge = int(cfg.get("ui_port", 8790)), int(cfg.get("bridge_port", 8090))
+    if not 1 <= ui <= 65535: ui = 8790
+    if not 1 <= bridge <= 65535: bridge = 8090
+except Exception:
+    ui, bridge = 8790, 8090
+print(ui, bridge)
 PYEOF
 )"
 
@@ -91,8 +107,8 @@ systemctl enable --now zendure-addon-mqtt
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
 echo "Fertig."
-echo "Einrichtungsassistent: http://${IP:-<PI-IP>}:8790/"
-echo "(Bridge-Port: 8090)"
+echo "Einrichtungsassistent: http://${IP:-<PI-IP>}:${UI_PORT}/"
+echo "(Bridge-Port: ${BRIDGE_PORT})"
 if [ -n "$UI_PW" ]; then
   echo "UI-Login: admin / $UI_PW   (auch in $TARGET/addon_config.json -> ui.password)"
 fi

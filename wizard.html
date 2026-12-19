@@ -75,9 +75,10 @@
   <!-- Schritt 2 -->
   <div class="card step" id="step2">
     <h2>System-Check</h2>
-    <p>Was ist installiert? Fehlendes (Mosquitto, paho-mqtt) kann der Assistent holen.</p>
+    <p>paho-mqtt wird benötigt. Mosquitto brauchst du nur bei lokaler Broker-Einrichtung; bei externem Broker kannst du es überspringen.</p>
     <div id="sysList"></div>
     <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="goto(1)">Zurück</button>
       <button class="sec" onclick="loadChecks()">Prüfen</button>
       <button id="btnInstall" onclick="installMissing()">Fehlendes installieren</button>
       <button onclick="goto(3)">Weiter</button>
@@ -99,6 +100,9 @@
       <span class="mut" style="font-size:12px">nur für register/time-sync-Antworten an Geräte</span>
     </div>
     <div class="msg" id="cloudMsg"></div>
+    <div class="row" style="margin:12px 0">
+      <button class="sec" onclick="goto(2)">Zurück</button>
+    </div>
     <div id="devBox" class="hidden">
       <table>
         <thead><tr><th>Add</th><th>Name (URL)</th><th>Label</th><th>Gerät (SN)</th><th>dryRun</th></tr></thead>
@@ -106,7 +110,6 @@
       </table>
       <div class="row" style="margin-top:12px">
         <button onclick="saveDevices()">Geräte übernehmen</button>
-        <button class="sec" onclick="goto(4)">Weiter</button>
       </div>
       <div class="msg" id="devMsg"></div>
     </div>
@@ -131,7 +134,10 @@
     </div>
     <div id="brokerFound"></div>
     <div class="msg" id="brokerMsg"></div>
-    <div class="row" style="margin-top:12px"><button class="sec" onclick="goto(5)">Weiter</button></div>
+    <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="goto(3)">Zurück</button>
+      <button onclick="goto(5)">Weiter</button>
+    </div>
   </div>
 
   <!-- Schritt 5 -->
@@ -139,6 +145,7 @@
     <h2>Fertig</h2>
     <div id="finishBox"></div>
     <div class="row" style="margin-top:12px">
+      <button class="sec" onclick="goto(4)">Zurück</button>
       <button onclick="startConfigurator()">Surfer Multiconfigurator starten</button>
       <button onclick="finishSetup()">Fertig — Add-on aktivieren</button>
     </div>
@@ -244,11 +251,16 @@ async function installMissing(){
 async function fetchCloud(){
   const tok = $('apptoken').value.trim();
   if (!tok) { $('cloudMsg').textContent = 'Bitte Token eingeben.'; return; }
+  $('devBox').classList.add('hidden');
   $('cloudMsg').textContent = 'frage Cloud …';
   try {
     const j = await api('api/cloud/fetch', {apptoken: tok, userid: ($('userid').value||'').trim()});
     if (!j.ok) throw new Error(j.error||'Cloud-Fehler');
     CLOUD_DEVS = j.devices || [];
+    if (!CLOUD_DEVS.length) {
+      $('cloudMsg').textContent = 'Keine Geräte gefunden. Token und Zendure-Konto prüfen; ohne Gerät kann die Einrichtung nicht abgeschlossen werden.';
+      return;
+    }
     $('cloudMsg').textContent = CLOUD_DEVS.length + ' Gerät(e) gefunden.';
     renderDevRows();
     $('devBox').classList.remove('hidden');
@@ -388,6 +400,12 @@ async function startConfigurator(){
 
 async function finishSetup(){
   try {
+    const st = await api('api/status');
+    if (!st.devices || !st.devices.length) {
+      $('finishMsg').textContent = 'Kein Gerät gespeichert. Bitte zuerst in Schritt 3 ein Gerät auswählen.';
+      return;
+    }
+    if (!st.mqtt && !confirm('MQTT ist nicht verbunden. Trotzdem aktivieren? Die Bridge kann Geräte erst steuern, wenn der Broker erreichbar ist.')) return;
     const j = await api('api/finish', {});
     $('finishMsg').textContent = '✔ Add-on aktiviert.'
       + (j.controller && j.controller.ok ? ' · Controller: ' + j.controller.message
