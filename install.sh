@@ -102,11 +102,15 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now zendure-addon-mqtt
+systemctl enable zendure-addon-mqtt >/dev/null 2>&1 || true
+# Wichtig: enable --now startet einen bereits laufenden Dienst NICHT neu. Nach dem
+# Kopieren neuer Dateien muss der alte Prozess aber ersetzt werden (sonst laeuft
+# alter Code weiter und neue API-Endpunkte antworten 404).
+systemctl restart zendure-addon-mqtt
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
-echo "Fertig."
+echo "Fertig. Dienst laeuft mit dem neuen Stand (neu gestartet)."
 echo "Einrichtungsassistent: http://${IP:-<PI-IP>}:${UI_PORT}/"
 echo "(Bridge-Port: ${BRIDGE_PORT})"
 if [ -n "$UI_PW" ]; then

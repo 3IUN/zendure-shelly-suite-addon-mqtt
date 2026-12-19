@@ -23,7 +23,8 @@ fi
 TMP="$(mktemp -d)"
 cp addon.py wizard.html "$TMP/"
 echo '{"setup_done": false, "ui": {"auth": false}}' > "$TMP/addon_config.json"
-(cd "$TMP" && ADDON_UI_PORT=18793 ADDON_BRIDGE_PORT=18093 nohup python3 addon.py >"$TMP/addon.log" 2>&1 &
+(cd "$TMP" || exit 1
+ ADDON_UI_PORT=18793 ADDON_BRIDGE_PORT=18093 nohup python3 addon.py >"$TMP/addon.log" 2>&1 &
  echo $! > "$TMP/pid")
 sleep 2
 DOM="$("$CH" --headless=new --disable-gpu --no-sandbox --virtual-time-budget=4000 --dump-dom "http://127.0.0.1:18793/" 2>/dev/null || true)"
@@ -35,4 +36,5 @@ echo "$DOM" | grep -q 'class="card step hidden" id="step2"' || { echo "FAIL: ste
 if echo "$DOM" | grep -q 'id="suiteState" class="msg">prüfe'; then
   echo "FAIL: suiteState blieb bei 'pruefe ...' (JS lief nicht)"; exit 1
 fi
-echo "OK  Wizard-DOM (JS laeuft, Steps geschaltet, Check geschrieben)"
+echo "$DOM" | grep -q 'Add-on v' || { echo "FAIL: Version wird im Assistenten nicht angezeigt"; exit 1; }
+echo "OK  Wizard-DOM (JS laeuft, Steps geschaltet, Check geschrieben, Version angezeigt)"

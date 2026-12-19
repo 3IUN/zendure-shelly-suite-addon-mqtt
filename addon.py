@@ -37,6 +37,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
+APP_VERSION = "0.2.0-alpha.2"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -1245,6 +1246,7 @@ class UIHandler(BaseHTTPRequestHandler):
             tok = cfg["zendure"].get("apptoken", "")
             cfg["zendure"] = {"apptoken_set": bool(tok)}
             return self._json(200, {"setup_done": CONFIG.get("setup_done", False), "config": cfg,
+                                    "version": APP_VERSION,
                                     "chef": os.path.expanduser("~")})
         if path == "api/checks":
             return self._json(200, {"checks": sys_checks(), "suite": suite_check(),

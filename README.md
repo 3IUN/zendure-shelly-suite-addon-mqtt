@@ -38,6 +38,10 @@ Danach: **`http://<PI-IP>:8790/`** öffnen → Assistent.
 enge sudoers-Regel, Kopie nach `~/zendure/addon-mqtt`, systemd-Unit
 `zendure-addon-mqtt.service` (Start bei Boot), Web 8790 / Bridge 8090.
 
+**Update:** `git pull && ./install.sh` – das Script kopiert die neuen Dateien und
+**startet den Dienst neu** (`systemctl restart`), damit auch der laufende Prozess
+den neuen Code benutzt.
+
 ### Windows
 
 ```powershell
@@ -80,6 +84,9 @@ und öffnet den Assistenten.
    - **Broker suchen (mDNS)**: sucht `_mqtt._tcp` / `_mosquitto._tcp` (Broker, die sich per mDNS
      announcen) und `_home-assistant._tcp` (Hinweis: HA-Mosquitto läuft meist auf demselben Host).
      Treffer anklicken → Host/Port werden übernommen.
+     **Hinweis:** Home-Assistant-Add-ons (Mosquitto) oder HA in einer Proxmox-VM
+     announcen meist kein mDNS — dann Host/Port **manuell** eintragen: IP der
+     HA-Instanz, Port 1883, User/Pass eines HA-Benutzers (MQTT-Integration).
 5. **Fertig** — der Assistent zeigt, wenn MQTT noch nicht verbunden ist, und
    fragt vor der Aktivierung nach. Add-on aktivieren, `http://…:8787`
    (Surfer-Multiconfigurator) starten, dort durchlaufen.
