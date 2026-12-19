@@ -91,6 +91,9 @@ Write-Host "==> Aufgabe als SYSTEM (Start bei Boot)"
 $pyw = $py
 $tr = "cmd /c set `"ADDON_UI_PORT=$uiPort`" && set `"ADDON_BRIDGE_PORT=$bridgePort`" && cd /d `"$Target`" && `"$pyw`" addon.py"
 schtasks /create /tn $Task /tr $tr /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
+# laufende Aufgabe beenden, damit sie mit dem neuen Code startet (schtasks /run allein tut das nicht)
+schtasks /end /tn $Task 2>$null | Out-Null
+Start-Sleep -Milliseconds 500
 schtasks /run /tn $Task | Out-Null
 
 Start-Sleep -Seconds 2

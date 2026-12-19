@@ -169,6 +169,8 @@
     <h2>Log</h2>
     <pre id="logbox"></pre>
   </div>
+
+  <div class="sub" id="versionLine" style="text-align:center;margin:6px 0 18px"></div>
 </div>
 
 <script>
@@ -186,7 +188,7 @@ async function api(path, body){
   const opt = body===undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) };
   const r = await fetch(path, opt);
   let j = null; try { j = await r.json(); } catch(e) {}
-  if (!r.ok) throw new Error((j && (j.error||j.message)) || ('HTTP '+r.status));
+  if (!r.ok) throw new Error('HTTP '+r.status+((j && (j.error||j.message)) ? ': '+(j.error||j.message) : ''));
   return j;
 }
 
@@ -482,6 +484,7 @@ async function pollLog(){
 async function boot(){
   try {
     BS = await api('api/bootstrap');
+    if (BS && BS.version) $('versionLine').textContent = 'Add-on v' + BS.version;
     if (BS.setup_done) { await showConfigView(); }
     else { goto(1); await loadChecks(); }
   } catch(e){
