@@ -810,7 +810,9 @@ def mdns_discover(timeout=2.5):
             continue
         seen.add(key)
         svc = "mqtt" if ("mqtt" in name or "mosquitto" in name) else "homeassistant"
-        found.append({"name": name.split(".")[0], "host": host, "port": port, "service": svc})
+        # Home Assistant selbst lauscht auf 8123; der Mosquitto dort laeuft auf 1883 -> Port fuer den Broker setzen
+        bport = 1883 if svc == "homeassistant" else port
+        found.append({"name": name.split(".")[0], "host": host, "port": bport, "service": svc})
     # Home Assistant ohne _mqtt-Eintrag: als Hinweis (Broker meist auf demselben Host: 1883)
     if not found:
         for name, target, port in res["srv"]:
