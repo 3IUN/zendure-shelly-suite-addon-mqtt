@@ -76,6 +76,9 @@ und öffnet den Assistenten.
    - **Externen Broker nutzen** (z. B. HA-Mosquitto): Host/Port/User/Pass eingeben und
      „Externen Broker verwenden" — es wird nichts eingerichtet, nur verbunden.
      Das Gerät funkt dort schon (z. B. aus Zendure-HA-Local-MQTT), die Bridge hört nur mit.
+   - **Broker suchen (mDNS)**: sucht `_mqtt._tcp` / `_mosquitto._tcp` (Broker, die sich per mDNS
+     announcen) und `_home-assistant._tcp` (Hinweis: HA-Mosquitto läuft meist auf demselben Host).
+     Treffer anklicken → Host/Port werden übernommen.
 5. **Fertig** — Add-on aktivieren, `http://…:8787` (Surfer-Multiconfigurator)
    starten, dort durchlaufen.
 
@@ -174,6 +177,7 @@ Beispiele: `prodkey` = `gDa3tb` (Hyper 2000, neu) oder `ja72U0ha` (alt).
 
 ```bash
 ./tests/wizard_check.sh     # JS-Syntax + Headless-Chromium: Assistent laedt, Steps schalten, Check schreibt
+python3 tests/mdns_test.py  # mDNS-Suche mit Mock-Responder (_mqtt._tcp)
 ```
 (Headless-Teil wird uebersprungen, wenn kein chromium installiert ist.)
 

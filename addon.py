@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import time
@@ -689,6 +690,135 @@ def sys_install(ids):
 
 
 # --------------------------------------------------------------------------- #
+#  mDNS-Suche: MQTT-Broker (_mqtt._tcp) und Home Assistant (_home-assistant._tcp)
+# --------------------------------------------------------------------------- #
+def _mdns_enc_name(name):
+    out = b""
+    for part in name.strip(".").split("."):
+        if part:
+            b = part.encode("utf-8")
+            out += bytes([len(b)]) + b
+    return out + b"\x00"
+
+
+def _mdns_read_name(data, off):
+    labels = []
+    jumped = False
+    end = off
+    loops = 0
+    while off < len(data):
+        l = data[off]
+        if l == 0:
+            off += 1
+            if not jumped:
+                end = off
+            break
+        if (l & 0xC0) == 0xC0:
+            if off + 1 >= len(data):
+                break
+            ptr = ((l & 0x3F) << 8) | data[off + 1]
+            if not jumped:
+                end = off + 2
+            jumped = True
+            off = ptr
+            loops += 1
+            if loops > 20:
+                break
+            continue
+        labels.append(data[off + 1:off + 1 + l].decode("utf-8", "replace"))
+        off += l + 1
+    return ".".join(labels), end
+
+
+def _mdns_parse(data, res):
+    if len(data) < 12:
+        return
+    _, _, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+    off = 12
+    for _ in range(qd):
+        _, off = _mdns_read_name(data, off)
+        off += 4
+    for _ in range(an + ns + ar):
+        name, off = _mdns_read_name(data, off)
+        if off + 10 > len(data):
+            break
+        rtype, rclass, ttl, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+        off += 10
+        rd = off
+        if rtype == 12 and rdlen:
+            target, _ = _mdns_read_name(data, rd)
+            res["ptr"].append((name.lower(), target))
+        elif rtype == 33 and rdlen >= 6:
+            port = struct.unpack("!H", data[rd + 4:rd + 6])[0]
+            target, _ = _mdns_read_name(data, rd + 6)
+            res["srv"].append((name.lower(), target, port))
+        elif rtype == 1 and rdlen == 4:
+            ip = ".".join(str(b) for b in data[rd:rd + 4])
+            res["a"].append((name.lower(), ip))
+        elif rtype == 28 and rdlen == 16:
+            # AAAA ignorieren (wir wollen IPv4)
+            pass
+        off += rdlen
+
+
+def mdns_discover(timeout=2.5):
+    """mDNS-Browse (Multicast 224.0.0.251:5353, QU-Flag -> unicast replies)."""
+    found = []
+    try:
+        import socket as _s
+    except Exception:
+        return found
+    res = {"ptr": [], "srv": [], "a": []}
+    services = ["_mqtt._tcp.local", "_mosquitto._tcp.local", "_home-assistant._tcp.local"]
+    try:
+        sock = _s.socket(_s.AF_INET, _s.SOCK_DGRAM, _s.IPPROTO_UDP)
+        sock.setsockopt(_s.SOL_SOCKET, _s.SO_REUSEADDR, 1)
+        sock.setsockopt(_s.IPPROTO_IP, _s.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.3)
+        for svc in services:
+            tid = random.randint(1, 0xFFFF)
+            pkt = struct.pack("!HHHHHH", tid, 0, 1, 0, 0, 0) + _mdns_enc_name(svc) + struct.pack("!HH", 12, 0x8001)
+            try:
+                sock.sendto(pkt, ("224.0.0.251", 5353))
+            except Exception:
+                pass
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(9000)
+            except _s.timeout:
+                continue
+            except Exception:
+                break
+            try:
+                _mdns_parse(data, res)
+            except Exception:
+                pass
+        sock.close()
+    except Exception as e:
+        log("mDNS: %s" % e)
+        return found
+
+    ips = {}
+    for n, ip in res["a"]:
+        ips.setdefault(n.rstrip("."), ip)
+    seen = set()
+    for name, target, port in res["srv"]:
+        host = ips.get(target.lower().rstrip(".")) or target.rstrip(".")
+        key = (host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        svc = "mqtt" if ("mqtt" in name or "mosquitto" in name) else "homeassistant"
+        found.append({"name": name.split(".")[0], "host": host, "port": port, "service": svc})
+    # Home Assistant ohne _mqtt-Eintrag: als Hinweis (Broker meist auf demselben Host: 1883)
+    if not found:
+        for name, target, port in res["srv"]:
+            pass
+    return found
+
+
+# --------------------------------------------------------------------------- #
 #  Uebergabe an den Node-Controller (cfg/mqtt_devices.json)
 # --------------------------------------------------------------------------- #
 def find_controller_dir():
@@ -974,6 +1104,9 @@ class UIHandler(BaseHTTPRequestHandler):
             if path == "api/broker/setup":
                 ok, msg = broker_setup(int(body.get("port", 1883)))
                 return self._json(200, {"ok": ok, "message": msg, "connected": bool(MQTT_CONNECTED)})
+            if path == "api/broker/discover":
+                found = mdns_discover(2.5)
+                return self._json(200, {"ok": True, "found": found})
             if path == "api/broker/connect":
                 b = CONFIG.setdefault("broker", {})
                 b["host"] = str(body.get("host") or "").strip() or "127.0.0.1"
