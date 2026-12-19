@@ -810,7 +810,11 @@ def broker_setup(port=1883):
         rc, out = run_cmd(["powershell", "-NoProfile", "-Command", "Restart-Service mosquitto"], timeout=60)
         CONFIG["broker"]["configured"] = True
         CONFIG["broker"]["port"] = int(port)
+        CONFIG["broker"]["host"] = "127.0.0.1"
+        CONFIG["broker"]["user"] = ""
+        CONFIG["broker"]["password"] = ""
         save_config()
+        mqtt_start()
         return True, (out or "Mosquitto neu gestartet")[-800:]
     # Linux
     passwd = os.path.join(tempfile.gettempdir(), "zendure-addon.passwd")
@@ -835,7 +839,11 @@ def broker_setup(port=1883):
         return False, (out or "broker-apply fehlgeschlagen")[-800:]
     CONFIG["broker"]["configured"] = True
     CONFIG["broker"]["port"] = int(port)
+    CONFIG["broker"]["host"] = "127.0.0.1"
+    CONFIG["broker"]["user"] = ""
+    CONFIG["broker"]["password"] = ""
     save_config()
+    mqtt_start()
     return True, (out or "Mosquitto konfiguriert")[-800:]
 
 
@@ -965,7 +973,26 @@ class UIHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "count": len(clean)})
             if path == "api/broker/setup":
                 ok, msg = broker_setup(int(body.get("port", 1883)))
-                return self._json(200, {"ok": ok, "message": msg})
+                return self._json(200, {"ok": ok, "message": msg, "connected": bool(MQTT_CONNECTED)})
+            if path == "api/broker/connect":
+                b = CONFIG.setdefault("broker", {})
+                b["host"] = str(body.get("host") or "").strip() or "127.0.0.1"
+                try:
+                    b["port"] = int(body.get("port") or 1883)
+                except (TypeError, ValueError):
+                    b["port"] = 1883
+                b["user"] = str(body.get("user") or "").strip()
+                b["password"] = body.get("password") or ""
+                b["configured"] = True
+                save_config()
+                mqtt_start()
+                ok = False
+                for _ in range(30):
+                    time.sleep(0.1)
+                    if MQTT_CONNECTED:
+                        ok = True
+                        break
+                return self._json(200, {"ok": True, "connected": ok})
             if path == "api/finish":
                 CONFIG["setup_done"] = True
                 save_config()
