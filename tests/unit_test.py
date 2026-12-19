@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit-Tests: Uebersetzung (V2-Befehle), Teil-Writes, dryRun-autoModel, broker_conf, Ports, Limits."""
-import importlib.util, json, os, sys, tempfile, types
+import importlib.util, io, json, os, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("addon_u", os.path.join(HERE, "..", "addon.py"))
@@ -66,6 +66,82 @@ check("ace standalone -> inputLimit 300", c.get("properties", {}).get("inputLimi
 ace["_ace_t"] = float(ace.get("_ace_t", 0)) - 40   # 30-s-Throttle abgelaufen
 t, c = cmd(ace, 500)
 check("ace standalone entladen -> inputLimit 0", any(s[1].get("properties", {}).get("inputLimit") == 0 for s in sent), sent)
+
+# ACE 30-s throttle queues the latest target instead of reporting a dropped
+# command as applied. Fire the timer deterministically without waiting.
+class FakeTimer:
+    def __init__(self, delay, fn, args=()):
+        self.delay, self.fn, self.args = delay, fn, args
+        self.cancelled = False
+    def start(self):
+        timers.append(self)
+    def cancel(self):
+        self.cancelled = True
+    def fire(self):
+        if not self.cancelled:
+            self.fn(*self.args)
+
+timers = []
+real_timer, real_time = m.threading.Timer, m.time.time
+fake_now = [1000]
+try:
+    m.threading.Timer = FakeTimer
+    m.time.time = lambda: fake_now[0]
+    ace["_ace_il"], ace["_ace_t"] = 100, 990
+    m.CONFIG["devices"] = [ace]
+    sent.clear()
+    result = m.mqtt_send_power(ace, -320)
+    m.mqtt_send_power(ace, -470)
+    check("ace throttle is not reported as applied", result == (False, "queued until ACE write interval expires")
+          and len(timers) == 1)
+    fake_now[0] = 1020
+    timers[0].fire()
+    check("ace throttle sends newest queued target", ace.get("_ace_il") == 450 and
+          any(x[1].get("properties", {}).get("inputLimit") == 450 for x in sent), sent)
+
+    class FakeRequest:
+        def __init__(self):
+            self.path = "/z/properties/write"
+            raw = b'{"properties":{"inputLimit":500}}'
+            self.headers = {"Content-Length": str(len(raw))}
+            self.rfile = io.BytesIO(raw)
+            self.wfile = io.BytesIO()
+            self.status = None
+        def send_response(self, code):
+            self.status = code
+        def send_header(self, *_):
+            pass
+        def end_headers(self):
+            pass
+
+    request = FakeRequest()
+    request._send = lambda code, _: setattr(request, "status", code)
+    m.CONFIG["devices"] = [dict(ace, name="z")]
+    orig_write = m.mqtt_publish_write
+    m.mqtt_publish_write = lambda *_: (False, "queued until ACE write interval expires")
+    try:
+        m.FacadeHandler.do_POST(request)
+    finally:
+        m.mqtt_publish_write = orig_write
+    check("ACE rate limit returns HTTP 429", request.status == 429, request.status)
+
+    class FakeUIRequest:
+        path = "api/finish"
+        headers = {"Content-Length": "2"}
+        rfile = io.BytesIO(b"{}")
+        status = None
+        def _authed(self):
+            return True
+        def _json(self, code, _):
+            self.status = code
+
+    m.CONFIG["devices"] = []
+    ui_request = FakeUIRequest()
+    m.UIHandler.do_POST(ui_request)
+    check("finish rejects empty device configuration", ui_request.status == 400, ui_request.status)
+finally:
+    m._ace_cancel_pending()
+    m.threading.Timer, m.time.time = real_timer, real_time
 
 # Hub: Zahl
 hub = {"name": "b", "dryRun": False, "prodkey": "a8yh63", "deviceId": "B"}
@@ -140,6 +216,20 @@ except Exception as e: pass
 check("load_config mit BOM", m.CONFIG.get("ui", {}).get("password") == "xx" and m.CONFIG.get("setup_done") is True, m.CONFIG.get("ui"))
 m.CONFIG_FILE = orig_cf
 os.unlink(tmp.name)
+
+# ---------- save_config protects secrets on Unix ----------
+if not m.IS_WIN:
+    tmpdir = tempfile.mkdtemp()
+    orig_cf = m.CONFIG_FILE
+    m.CONFIG_FILE = os.path.join(tmpdir, "addon_config.json")
+    try:
+        m.save_config()
+        import stat
+        check("save_config mode 0600", stat.S_IMODE(os.stat(m.CONFIG_FILE).st_mode) == 0o600)
+    finally:
+        m.CONFIG_FILE = orig_cf
+        os.unlink(os.path.join(tmpdir, "addon_config.json"))
+        os.rmdir(tmpdir)
 
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)

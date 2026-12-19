@@ -63,11 +63,12 @@ und öffnet den Assistenten.
    (klont `surfer1264/Zendure-Stuff` und kopiert `shelly_script/` nach `~/zendure`).
    Läuft die Suite auf einem anderen Rechner im Netz, kann der Schritt übersprungen
    werden („Weiter") — die Bridge allein braucht keine lokale Suite.
-2. **System-Check** — Python, paho-mqtt, Mosquitto, git, Suite. Fehlendes
-   installiert der Assistent per Button (Linux: über den sudo-Helper).
+2. **System-Check** — Python, paho-mqtt, Mosquitto, git, Suite. paho-mqtt wird
+   benötigt; Mosquitto nur bei lokaler Broker-Einrichtung. Fehlendes installiert
+   der Assistent per Button (Linux: über den sudo-Helper).
 3. **Cloud** — Zendure-Token („apptoken", base64, wie in der HA-Integration)
-   eingeben → Geräteliste kommt aus dem Konto; Geräte auswählen, Name/Label
-   vergeben (dryRun standardmäßig an).
+   eingeben → Geräteliste kommt aus dem Konto; mindestens ein Gerät auswählen,
+   Name/Label vergeben und übernehmen (dryRun standardmäßig an).
 4. **Broker** — zwei Wege:
    - **Lokal einrichten** (Mosquitto auf diesem Rechner): Listener 1883 + **TLS 8883**
      (self-signed Zertifikat `/etc/mosquitto/certs/zendure-addon.crt`; brauchen neuere
@@ -79,8 +80,9 @@ und öffnet den Assistenten.
    - **Broker suchen (mDNS)**: sucht `_mqtt._tcp` / `_mosquitto._tcp` (Broker, die sich per mDNS
      announcen) und `_home-assistant._tcp` (Hinweis: HA-Mosquitto läuft meist auf demselben Host).
      Treffer anklicken → Host/Port werden übernommen.
-5. **Fertig** — Add-on aktivieren, `http://…:8787` (Surfer-Multiconfigurator)
-   starten, dort durchlaufen.
+5. **Fertig** — der Assistent zeigt, wenn MQTT noch nicht verbunden ist, und
+   fragt vor der Aktivierung nach. Add-on aktivieren, `http://…:8787`
+   (Surfer-Multiconfigurator) starten, dort durchlaufen.
 
 Später ist `http://<host>:8790/` der **Konfigurator**: Geräte-Status,
 dryRun-Schalter (einzeln oder alle), Log.
@@ -172,6 +174,7 @@ Das Add-on läuft im LAN auf Port 8790 (UI+API) und 8090 (zenSDK-Fassade). **UI 
 durch HTTP-Basic-Auth geschützt** (`ui.user`/`ui.password` in `addon_config.json`, Standard-User `admin`).
 Das Passwort wird bei der Installation erzeugt und ausgegeben (`install.sh`/`install.ps1`), es steht
 in `addon_config.json` unter `ui.password`; beim ersten Start ohne Passwort wird eines erzeugt und ins Log geschrieben.
+Unter Linux wird die Datei mit Modus `0600` gespeichert, da sie auch Cloud- und Broker-Zugangsdaten enthält.
 Abschalten (nur in vertrauenswürdigem Netz): `"ui": {"auth": false}`.
 Die Bridge (Port 8090) hat bewusst keine Auth — sie ist für den Controller gedacht.
 Basic Auth läuft über **HTTP (unverschlüsselt)** — das Add-on ist fürs Heim-LAN gedacht, nicht ans Internet
