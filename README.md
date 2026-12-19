@@ -61,6 +61,8 @@ und öffnet den Assistenten.
 
 1. **Surfer-Suite** — ist sie da? Wenn nicht: Button „Surfer-Suite holen"
    (klont `surfer1264/Zendure-Stuff` und kopiert `shelly_script/` nach `~/zendure`).
+   Läuft die Suite auf einem anderen Rechner im Netz, kann der Schritt übersprungen
+   werden („Weiter") — die Bridge allein braucht keine lokale Suite.
 2. **System-Check** — Python, paho-mqtt, Mosquitto, git, Suite. Fehlendes
    installiert der Assistent per Button (Linux: über den sudo-Helper).
 3. **Cloud** — Zendure-Token („apptoken", base64, wie in der HA-Integration)

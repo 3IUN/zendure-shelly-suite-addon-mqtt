@@ -62,7 +62,7 @@
   <!-- Schritt 1 -->
   <div class="card step" id="step1">
     <h2>Surfer-Suite</h2>
-    <p>Die Suite (Dashboard-Proxy, Configurator, Zeitplan) muss vorhanden sein.</p>
+    <p>Die Suite (Dashboard-Proxy, Configurator, Zeitplan) sollte auf diesem Rechner liegen. Läuft sie woanders im Netz? Dann einfach „Weiter" – die Bridge selbst braucht keine lokale Suite.</p>
     <div id="suiteState" class="msg">prüfe …</div>
     <div class="row" style="margin-top:12px">
       <button class="sec" onclick="loadChecks()">Prüfen</button>
@@ -356,7 +356,7 @@ async function reload(){
       h += '<tr><td>'+esc(d.name)+'</td><td>'+esc(d.label)+'</td>'
         + '<td>'+(d.report_age==null?'<span class="mut">noch keiner</span>':d.report_age+' s')+'</td>'
         + '<td><span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'an':'SCHARF')+'</span></td>'
-        + '<td><button class="sec" onclick="toggleOne(\\''+esc(d.name)+'\\', '+(d.dryRun?'false':'true')+')">'
+        + '<td><button class="sec" onclick="toggleOne(\'' + esc(d.name) + '\',' + (d.dryRun?'false':'true') + ')">'
         + (d.dryRun?'scharf schalten':'auf dryRun')+'</button></td></tr>';
     }
     h += '</tbody></table>';
