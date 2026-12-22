@@ -5,7 +5,8 @@
 #
 # Was passiert:
 #   * Admin-Rechte (UAC) anfordern
-#   * Python/Pakete prüfen (paho-mqtt), Mosquitto prüfen/installieren (winget)
+#   * Python/Pakete prüfen (paho-mqtt); Mosquitto (lokaler Broker) nur auf Wunsch
+#     im Assistenten (winget) – install.ps1 installiert es nicht automatisch
 #   * Dateien nach C:\zendure\addon-mqtt kopieren
 #   * Aufgabe als SYSTEM einrichten (Start bei Boot) + Firewall-Regeln (Ports aus addon_config.json)
 #   * Assistent im Browser öffnen: http://127.0.0.1:<ui_port>/
@@ -41,18 +42,8 @@ if (-not $py) {
 Write-Host "==> paho-mqtt"
 & $py -m pip install --upgrade paho-mqtt | Out-Null
 
-Write-Host "==> Mosquitto"
-$mosq = Get-Command mosquitto -ErrorAction SilentlyContinue
-if (-not $mosq) {
-  $p = "C:\Program Files\mosquitto\mosquitto.exe"
-  if (-not (Test-Path $p)) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-      winget install -e --id EclipseFoundation.Mosquitto --accept-package-agreements --accept-source-agreements
-    } else {
-      Write-Host "Mosquitto fehlt und winget nicht verfügbar: bitte https://mosquitto.org/download/ installieren."
-    }
-  }
-}
+# Mosquitto (lokaler Broker) wird absichtlich nicht automatisch installiert:
+# der Assistent bietet die Installation bei Bedarf an (System-Check -> Mosquitto).
 
 Write-Host "==> Dateien nach $Target"
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
