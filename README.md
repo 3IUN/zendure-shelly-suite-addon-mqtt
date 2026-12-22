@@ -96,16 +96,35 @@ dryRun-Schalter (einzeln oder alle), Log.
 
 ## Gerät im Controller eintragen
 
-Im Controller (Surfer-Configurator bzw. `cfg/ctrl.js` der Node-Variante) als
-Gerät eintragen:
+Die Bridge-Geräte müssen im Controller mit **Host, Port und Namen** eingetragen
+werden — nicht mit einer reinen IP:
 
 ```
-ip: "127.0.0.1:8090/<name>"        (bzw. <PI-IP>:8090/<name>)
+ip: "127.0.0.1:8090/<name>"        (bzw. <IP-des-Add-on-Rechners>:8090/<name>)
 ```
 
-Der Controller holt `…/<name>/properties/report` und schreibt
-`…/<name>/properties/write` — die Bridge antwortet wie ein zenSDK-Gerät.
-**dryRun bleibt an**, bis du es im Add-on-Konfigurator abschaltest.
+`<name>` ist der Gerätename aus dem Add-on (der Assistent zeigt ihn in Schritt 5
+als „IP im Controller“ an). Der Controller baut daraus
+`http://<ip>/properties/report` → `http://<IP>:8090/<name>/properties/report`;
+die Bridge antwortet wie ein zenSDK-Gerät. **dryRun bleibt an**, bis du es im
+Add-on-Konfigurator abschaltest.
+
+> ⚠️ **Nicht über das IPv4-Feld des Surfer-Multiconfigurators eintragen:** dessen
+> Geräte-Feld und der „Testen“-Button akzeptieren nur eine reine IPv4-Adresse
+> (`192.168.x.x`). `192.168.178.192:8090` oder `192.168.178.192:8090/<name>` wird
+> dort mit „Bitte zuerst eine gültige IP eingeben“ abgelehnt, und Geräte ohne
+> gültige IPv4 blockieren den Weiter-Schritt.
+
+**Wie dann eintragen?**
+
+- **Node-Controller** (`zendure-controller-pi` / `zendure-controller`, `cfg/ctrl.js`):
+  im Add-on auf **„→ Controller aktualisieren“** klicken — das Add-on schreibt die
+  Bridge-Geräte selbst mit `ip: "<host>:8090/<name>"` in `cfg/ctrl.js` und startet
+  den Dienst neu. Alternativ den Eintrag manuell in `cfg/ctrl.js` ergänzen.
+- **Shelly-Controller über den Multiconfigurator**: die Bridge-Geräte lassen sich
+  dort aktuell nicht über die Oberfläche eintragen, weil die IP-Validierung nur
+  IPv4 zulässt. Dafür müsste der Multiconfigurator `host:port/path` zulassen
+  (Änderung in der Surfer-Suite, nicht im Add-on).
 
 ## Befehle je Gerätetyp (Übersetzung)
 
