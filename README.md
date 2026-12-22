@@ -34,9 +34,14 @@ cd zendure-shelly-suite-addon-mqtt
 
 Danach: **`http://<PI-IP>:8790/`** öffnen → Assistent.
 
-`install.sh` richtet ein: Pakete (python3, paho-mqtt, mosquitto), Helper +
+`install.sh` richtet ein: Pakete (python3, curl, paho-mqtt), Helper +
 enge sudoers-Regel, Kopie nach `~/zendure/addon-mqtt`, systemd-Unit
 `zendure-addon-mqtt.service` (Start bei Boot), Web 8790 / Bridge 8090.
+
+**Mosquitto** (lokaler Broker) wird von `install.sh`/`install.ps1` **nicht**
+installiert oder gestartet – das passiert nur, wenn du es im Assistenten unter
+„Lokal einrichten“ wählst (System-Check → Button für fehlendes Mosquitto). Wer
+einen externen Broker nutzt (z. B. HA-Mosquitto), braucht lokal kein Mosquitto.
 
 **Update:** `git pull && ./install.sh` – das Script kopiert die neuen Dateien und
 **startet den Dienst neu** (`systemctl restart`), damit auch der laufende Prozess
@@ -52,8 +57,8 @@ oder in Admin-PowerShell:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` fordert Admin-Rechte an, installiert `paho-mqtt` und (via winget)
-Mosquitto, kopiert die Dateien nach `C:\zendure\addon-mqtt`, legt die Aufgabe
+`install.ps1` fordert Admin-Rechte an, installiert `paho-mqtt`, kopiert die Dateien
+nach `C:\zendure\addon-mqtt`, legt die Aufgabe
 `ZendureMqttAddon` (SYSTEM, Start bei Boot) und Firewall-Regeln (8790/8090) an
 und öffnet den Assistenten.
 

@@ -4,7 +4,9 @@
 #   ./install.sh        (holt sich am Anfang sudo, falls nötig)
 #
 # Was passiert:
-#   * notwendige Pakete (python3, git, mosquitto, paho-mqtt) installieren
+#   * notwendige Pakete (python3, git, curl, paho-mqtt) installieren
+#   * Mosquitto (lokaler Broker) wird NICHT automatisch installiert/gestartet -
+#     das passiert nur auf Wunsch im Einrichtungsassistenten
 #   * Helper + enge sudoers-Regel anlegen (für die Buttons im Assistenten)
 #   * Add-on nach <Suite-Ordner>/addon-mqtt kopieren (Standard: ~/zendure/addon-mqtt)
 #   * systemd-Unit einrichten und starten (Web: Port 8790, Bridge: Port 8090)
@@ -29,10 +31,6 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq || true
 apt-get install -y python3 git curl >/dev/null
 apt-get install -y python3-paho-mqtt >/dev/null 2>&1 || python3 -m pip install --break-system-packages paho-mqtt >/dev/null 2>&1 || true
-if ! command -v mosquitto >/dev/null 2>&1; then
-  apt-get install -y mosquitto mosquitto-clients >/dev/null 2>&1 || true
-fi
-systemctl enable --now mosquitto >/dev/null 2>&1 || true
 
 echo "==> Helper + sudoers"
 install -m 0755 "$SRC/zendure-addon-helper" "$HELPER"
@@ -87,7 +85,7 @@ echo "==> systemd-Unit"
 cat > "$UNIT" <<EOF
 [Unit]
 Description=Zendure MQTT Add-on (Bridge + Einrichtungsassistent)
-After=network-online.target mosquitto.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]
