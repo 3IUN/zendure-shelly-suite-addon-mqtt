@@ -40,8 +40,7 @@ enge sudoers-Regel, Kopie nach `~/zendure/addon-mqtt`, systemd-Unit
 
 **Mosquitto** (lokaler Broker) wird von `install.sh`/`install.ps1` **nicht**
 installiert oder gestartet – das passiert nur, wenn du es im Assistenten unter
-„Lokal einrichten“ wählst (System-Check → Button für fehlendes Mosquitto). Wer
-einen externen Broker nutzt (z. B. HA-Mosquitto), braucht lokal kein Mosquitto.
+„Lokal einrichten“ wählst (System-Check → Button für fehlendes Mosquitto).
 
 **Update:** `git pull && ./install.sh` – das Script kopiert die neuen Dateien und
 **startet den Dienst neu** (`systemctl restart`), damit auch der laufende Prozess
