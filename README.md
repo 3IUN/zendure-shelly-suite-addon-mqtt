@@ -121,10 +121,17 @@ Add-on-Konfigurator abschaltest.
   im Add-on auf **„→ Controller aktualisieren“** klicken — das Add-on schreibt die
   Bridge-Geräte selbst mit `ip: "<host>:8090/<name>"` in `cfg/ctrl.js` und startet
   den Dienst neu. Alternativ den Eintrag manuell in `cfg/ctrl.js` ergänzen.
-- **Shelly-Controller über den Multiconfigurator**: die Bridge-Geräte lassen sich
-  dort aktuell nicht über die Oberfläche eintragen, weil die IP-Validierung nur
-  IPv4 zulässt. Dafür müsste der Multiconfigurator `host:port/path` zulassen
-  (Änderung in der Surfer-Suite, nicht im Add-on).
+- **Shelly-Controller über den Multi-Configurator (Web oder HA-App)**: dessen
+  Geräte-Feld lässt nur IPv4 zu, `host:port/name` wird abgelehnt. Workaround:
+  1. In der Multi-Configurator-App bei den Bridge-Geräten zunächst eine
+     Platzhalter-IPv4 eintragen (z. B. `192.168.178.192`) und den Controller normal
+     installieren.
+  2. Danach im Shelly-Web-UI beim Controller-Shelly das Controller-Script öffnen und
+     im CONFIG-Block je Bridge-Gerät das `ip` auf `<IP>:8090/<name>` ändern (z. B.
+     `ip: "192.168.178.192:8090/hyper"`), Script speichern und neu starten. Der
+     Controller holt dann `http://<IP>:8090/<name>/properties/report`.
+  3. Wird das Script später über die App neu hochgeladen, überschreibt sie dieses
+     `ip` – Schritt 2 dann wiederholen.
 
 ## Befehle je Gerätetyp (Übersetzung)
 
