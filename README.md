@@ -116,6 +116,7 @@ Add-on-Konfigurator abschaltest.
 Die Adresse lässt sich direkt über das IPv4-Feld des Surfer-Multiconfigurators
 (Web oder HA-App) eintragen — das Feld akzeptiert jetzt auch `host:port/name`
 (z. B. `192.168.178.192:8090/hyper`), nicht nur eine reine IPv4-Adresse.
+(Seit Surfer-Release **11.35**, Configurator 3.4.7.)
 
 **Wie eintragen?**
 
