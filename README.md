@@ -113,29 +113,20 @@ als „IP im Controller“ an). Der Controller baut daraus
 die Bridge antwortet wie ein zenSDK-Gerät. **dryRun bleibt an**, bis du es im
 Add-on-Konfigurator abschaltest.
 
-> ⚠️ **Nicht über das IPv4-Feld des Surfer-Multiconfigurators eintragen:** dessen
-> Geräte-Feld und der „Testen“-Button akzeptieren nur eine reine IPv4-Adresse
-> (`192.168.x.x`). `192.168.178.192:8090` oder `192.168.178.192:8090/<name>` wird
-> dort mit „Bitte zuerst eine gültige IP eingeben“ abgelehnt, und Geräte ohne
-> gültige IPv4 blockieren den Weiter-Schritt.
+Die Adresse lässt sich direkt über das IPv4-Feld des Surfer-Multiconfigurators
+(Web oder HA-App) eintragen — das Feld akzeptiert jetzt auch `host:port/name`
+(z. B. `192.168.178.192:8090/hyper`), nicht nur eine reine IPv4-Adresse.
 
-**Wie dann eintragen?**
+**Wie eintragen?**
 
 - **Node-Controller** (`zendure-controller-pi` / `zendure-controller`, `cfg/ctrl.js`):
   im Add-on auf **„→ Controller aktualisieren“** klicken — das Add-on schreibt die
   Bridge-Geräte selbst mit `ip: "<host>:8090/<name>"` in `cfg/ctrl.js` und startet
   den Dienst neu. Alternativ den Eintrag manuell in `cfg/ctrl.js` ergänzen.
-- **Shelly-Controller über den Multi-Configurator (Web oder HA-App)**: dessen
-  Geräte-Feld lässt nur IPv4 zu, `host:port/name` wird abgelehnt. Workaround:
-  1. In der Multi-Configurator-App bei den Bridge-Geräten zunächst eine
-     Platzhalter-IPv4 eintragen (z. B. `192.168.178.192`) und den Controller normal
-     installieren.
-  2. Danach im Shelly-Web-UI beim Controller-Shelly das Controller-Script öffnen und
-     im CONFIG-Block je Bridge-Gerät das `ip` auf `<IP>:8090/<name>` ändern (z. B.
-     `ip: "192.168.178.192:8090/hyper"`), Script speichern und neu starten. Der
-     Controller holt dann `http://<IP>:8090/<name>/properties/report`.
-  3. Wird das Script später über die App neu hochgeladen, überschreibt sie dieses
-     `ip` – Schritt 2 dann wiederholen.
+- **Shelly-Controller über den Multi-Configurator (Web oder HA-App)**: die
+  Bridge-Geräte direkt mit `host:port/name` (z. B. `192.168.178.192:8090/hyper`)
+  ins Geräte-Feld eintragen und den Controller normal installieren — ein erneutes
+  Nachändern des `ip` im Controller-Script ist nicht mehr nötig.
 
 ## Befehle je Gerätetyp (Übersetzung)
 
