@@ -231,5 +231,40 @@ if not m.IS_WIN:
         os.unlink(os.path.join(tmpdir, "addon_config.json"))
         os.rmdir(tmpdir)
 
+# ---------- update_addon: holt main-ZIP, ersetzt Dateien, behaelt config -------------
+import zipfile, shutil
+_upd_tmp = tempfile.mkdtemp(prefix="addon-upd-test-")
+_orig_app, _orig_run, _orig_url = m.APP_DIR, m.run_cmd, m.urlopen
+_upd_calls = []
+class _FakeResp:
+    def __init__(self, b): self.b = b
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read(self, *a): return self.b
+def _fake_grab(url, timeout=0):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        pf = "zendure-shelly-suite-addon-mqtt-main/"
+        z.writestr(pf + "addon.py", "# new")
+        z.writestr(pf + "wizard.html", "<new>")
+        z.writestr(pf + "README.md", "readme")
+        z.writestr(pf + "addon_config.json", '{"ui":{"pass":"x"}}')
+    return _FakeResp(buf.getvalue())
+m.APP_DIR = _upd_tmp
+m.urlopen = _fake_grab
+m.run_cmd = lambda cmd, timeout=0, cwd=None: (_upd_calls.append(cmd), (0, "ok"))[1]
+try:
+    okupd, msg = m.update_addon()
+    files = sorted(os.listdir(_upd_tmp))
+    check("update_addon ok", okupd, msg)
+    check("update ersetzt addon.py/wizard.html", "addon.py" in files and "wizard.html" in files, files)
+    check("update behaelt keine Repo-Config", "addon_config.json" not in files, files)
+    check("update startet Dienst neu", any("restart" in repr(c) for c in _upd_calls), _upd_calls)
+finally:
+    m.APP_DIR = _orig_app
+    m.run_cmd = _orig_run
+    m.urlopen = _orig_url
+    shutil.rmtree(_upd_tmp, ignore_errors=True)
+
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)

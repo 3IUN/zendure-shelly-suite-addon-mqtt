@@ -874,6 +874,51 @@ def sys_install(ids):
 
 
 # --------------------------------------------------------------------------- #
+#  Updater (kein Release-Bezug): aktuelle main von GitHub holen und einspielen
+# --------------------------------------------------------------------------- #
+def update_addon():
+    """Holt die aktuelle main-Version dieses Add-ons von GitHub (codeload-ZIP)
+    und ersetzt die Programmdateien im APP_DIR. addon_config.json bleibt erhalten.
+    Linux: startet den systemd-Dienst danach neu. Kein Release-Tag notwendig."""
+    tmp = tempfile.mkdtemp(prefix="zendure-addon-update-")
+    try:
+        import zipfile
+        z = os.path.join(tmp, "app.zip")
+        zip_url = "https://codeload.github.com/3IUN/zendure-shelly-suite-addon-mqtt/zip/refs/heads/main"
+        with urlopen(zip_url, timeout=120) as r, open(z, "wb") as f:
+            f.write(r.read())
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(tmp)
+        src = None
+        for root, dirs, files in os.walk(tmp):
+            if os.path.basename(root) == "zendure-shelly-suite-addon-mqtt-main":
+                src = root
+                break
+        if not src:
+            return False, "Repo-Ordner nicht im ZIP gefunden"
+
+        keep = {"addon_config.json"}
+        replaced = []
+        for f in os.listdir(src):
+            full = os.path.join(src, f)
+            if f in keep or not os.path.isfile(full):
+                continue
+            shutil.copy2(full, os.path.join(APP_DIR, f))
+            replaced.append(f)
+        log("Update: %d Datei(en) ersetzt (%s)" % (len(replaced), ", ".join(replaced)))
+
+        if not IS_WIN and not platform.system().lower().startswith("darwin"):
+            run_cmd(["systemctl", "restart", "zendure-addon-mqtt"], timeout=60)
+            return True, "Aktualisiert (%d Datei(en)) und Dienst neu gestartet." % len(replaced)
+        return True, "Aktualisiert (%d Datei(en)). Bitte den Dienst neu starten." % len(replaced)
+    except Exception as e:
+        log("Update fehlgeschlagen: %s" % e)
+        return False, "Update fehlgeschlagen: %s" % e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- #
 #  mDNS-Suche: MQTT-Broker (_mqtt._tcp) und Home Assistant (_home-assistant._tcp)
 # --------------------------------------------------------------------------- #
 def _mdns_enc_name(name):
@@ -1287,6 +1332,11 @@ class UIHandler(BaseHTTPRequestHandler):
         try:
             if path == "api/suite/fetch":
                 ok, msg = suite_fetch()
+                return self._json(200, {"ok": ok, "message": msg})
+            if path == "api/update":
+                ok, msg = update_addon()
+                # Nach erfolgreichem Update wird der Dienst neu gestartet -> die Antwort
+                # kann unterbrochen werden; wir senden sie dennoch zuerst.
                 return self._json(200, {"ok": ok, "message": msg})
             if path == "api/system/install":
                 ids = body.get("ids") or []

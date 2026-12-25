@@ -162,6 +162,10 @@
       <button class="sec" onclick="syncController()">→ Controller aktualisieren</button>
       <button class="sec" onclick="reload()">Aktualisieren</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button onclick="doUpdate()">Nach Update suchen</button>
+      <span id="updMsg" class="msg" style="display:inline-block;vertical-align:middle"></span>
+    </div>
     <div class="msg" id="cfgMsg"></div>
   </div>
 
@@ -467,6 +471,20 @@ async function toggleIdx(i, dryRun){
 async function toggleAll(dryRun){
   await api('api/dryrun', {dryRun: dryRun});
   await reload();
+}
+
+async function doUpdate(){
+  if (!confirm('Jetzt nach einem Update suchen? Bei Erfolg wird der Dienst neu gestartet.')) return;
+  const el = $('updMsg');
+  el.textContent = 'suche nach Update …';
+  try {
+    const j = await api('api/update', {});
+    el.textContent = (j.ok?'✔ ':'✘ ') + (j.message||'');
+    if (j.ok) setTimeout(reload, 2000);
+  } catch(e){
+    el.textContent = 'Update angestoßen – Dienst startet neu (Fehler: '+e.message+')';
+    setTimeout(reload, 2500);
+  }
 }
 
 async function pollLog(){
