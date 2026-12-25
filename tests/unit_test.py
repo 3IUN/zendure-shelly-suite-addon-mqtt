@@ -205,6 +205,22 @@ check("limits Hyper 1200/1200", (by["y"]["maxOutput"], by["y"]["maxInputPower"])
 check("limits unbekannt 1200/1200", (by["z"]["maxOutput"], by["z"]["maxInputPower"]) == (1200, 1200), by["z"])
 m.RUNTIME["bridge_port"] = 8090
 
+# ---------- Fassade: kompaktes JSON wie beim Zendure-Geraet ----------
+class FakeReportRequest:
+    path = "/h/properties/report"
+    def __init__(self): self.wfile = io.BytesIO()
+    def send_response(self, code): pass
+    def send_header(self, *_): pass
+    def end_headers(self): pass
+
+m.CONFIG["devices"] = [{"name": "h", "sn": "S"}]
+m.STATE["h"] = {"sn": "S", "props": {"electricLevel": 41, "minSoc": 300}, "ts": 0}
+report = FakeReportRequest()
+report._send = lambda code, obj: m.FacadeHandler._send(report, code, obj)
+m.FacadeHandler.do_GET(report)
+body = report.wfile.getvalue()
+check("report ohne Leerzeichen", body == b'{"sn":"S","properties":{"electricLevel":41,"minSoc":300}}', body)
+
 # ---------- load_config toleriert BOM ----------
 tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
 tmp.write(b'\xef\xbb\xbf{"ui": {"password": "xx"}, "setup_done": true}')
