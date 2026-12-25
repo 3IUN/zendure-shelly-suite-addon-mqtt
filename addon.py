@@ -37,7 +37,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.3"
+APP_VERSION = "0.2.0-alpha.4"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
