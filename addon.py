@@ -652,7 +652,9 @@ class FacadeHandler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, obj):
-        b = json.dumps(obj).encode("utf-8")
+        # Kompakt ohne Leerzeichen (surfers Controller rechnet exakte Zeichenpositionen
+        # per String-Suche; `json.dumps`-Standard mit `": "` bricht dessen Parser).
+        b = json.dumps(obj, separators=(",", ":")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
