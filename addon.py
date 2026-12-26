@@ -1084,9 +1084,24 @@ def suite_fetch():
                     f.write(r.read())
                 with zipfile.ZipFile(z) as zf:
                     zf.extractall(tmp)
+                # Artefakt zendure_suite.zip: Inhalte liegen auf der Root-Ebene direkt
+                # (Controller/, Script_poller/, zendash_watch_API_ZenSDK/, stat/, suite.json)
+                # – dort gibt es KEIN `shelly_script`. Source-ZIP-Fallback: Unterordner
+                # `shelly_script`. Erkennung ueber den Marker `zendash_watch_API_ZenSDK`
+                # (gleiches Kriterium wie suite_dir/suite_check).
+                root_has_marker = os.path.isdir(os.path.join(tmp, "zendash_watch_API_ZenSDK"))
+                if root_has_marker:
+                    src = tmp
+                    break
                 for root, dirs, files in os.walk(tmp):
-                    if os.path.basename(root) == "shelly_script":
-                        src = root
+                    if os.path.basename(root) in ("zendash_watch_API_ZenSDK", "shelly_script"):
+                        # bei shelly_script nimmt man den Ordner selbst, sonst den Elternordner
+                        find_root = os.path.dirname(root)
+                        sub = "shelly_script" if os.path.basename(root) == "shelly_script" else ""
+                        if os.path.isdir(os.path.join(find_root, "zendash_watch_API_ZenSDK")):
+                            src = find_root
+                        else:
+                            src = root
                         break
                 if src:
                     break

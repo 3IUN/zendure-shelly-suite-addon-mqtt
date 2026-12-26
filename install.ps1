@@ -15,13 +15,15 @@
 #
 # Beispiel ohne Automatisierung (nur Dateien + Konfigurator starten):
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoTask -NoFirewall
-$ErrorActionPreference = "Stop"
-
+# IMPORTANT: param() muss die erste Anweisung sein - erst danach $ErrorActionPreference.
+# (Stand davor stand $ErrorActionPreference darueber -> Skript starb beim Laden.)
 param(
   [switch]$NoTask,
   [switch]$NoFirewall,
   [string]$SuiteDir = ""
 )
+
+$ErrorActionPreference = "Stop"
 
 # Suite-Pfad als Umgebungsvariable fuer den Assistenten setzen (z.B. --SuiteDir "C:\meine-suite")
 if ($SuiteDir) {
@@ -45,9 +47,18 @@ $Target = Join-Path $env:LOCALAPPDATA "ZendureMqttAddon"
 $Task   = "ZendureMqttAddon"
 
 function Find-Python {
+  # py -3 bevorzugen (python in WindowsApps ist oft nur der Store-Platzhalter,
+  # den SYSTEM nicht starten kann) und WindowsApps ausschliesen.
+  $x = Get-Command py -ErrorAction SilentlyContinue
+  if ($x -and $x.Source -notlike "*WindowsApps*") {
+    try {
+      $out = & $x.Source -3 -c "import sys; print(sys.executable)" 2>$null
+      if ($LASTEXITCODE -eq 0 -and $out) { return $out.Trim() }
+    } catch { }
+  }
   foreach ($c in @("python", "py")) {
     $cmd = Get-Command $c -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    if ($cmd -and $cmd.Source -notlike "*WindowsApps*") { return $cmd.Source }
   }
   return $null
 }
@@ -60,7 +71,10 @@ if (-not $py) {
 }
 
 Write-Host "==> paho-mqtt"
-& $py -m pip install --upgrade paho-mqtt | Out-Null
+& $py -m pip install --upgrade paho-mqtt
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "  Warnung: paho-mqtt konnte nicht installiert werden (Code $LASTEXITCODE). Bitte pruefen."
+}
 
 # Mosquitto (lokaler Broker) wird absichtlich nicht automatisch installiert:
 # der Assistent bietet die Installation bei Bedarf an (System-Check -> Mosquitto).
@@ -103,8 +117,9 @@ if (-not $NoFirewall) {
     if ($existingNames -contains $name) {
       Write-Host "  (Regel existiert bereits: $name)"
     } else {
-      New-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort $port -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
-      Write-Host "  angelegt: $name"
+      # nur Private-Profil (Home/LAN) - nicht Public
+      New-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort $port -Protocol TCP -Action Allow -Profile Private -ErrorAction SilentlyContinue | Out-Null
+      Write-Host "  angelegt: $name (nur Private-Profil)"
     }
   }
 } else {
@@ -114,23 +129,46 @@ if (-not $NoFirewall) {
 if (-not $NoTask) {
   Write-Host "==> Aufgabe als SYSTEM (Start bei Boot)"
   $pyw = $py
-  $envBlock = ""
-  if ($SuiteDir) { $envBlock += "set `"ZENDURE_SUITE_DIR=$SuiteDir`" && " }
-  $tr = "cmd /c set `"ADDON_UI_PORT=$uiPort`" && set `"ADDON_BRIDGE_PORT=$bridgePort`" && $envBlock" +
-        "cd /d `"$Target`" && `"$pyw`" addon.py"
-  schtasks /create /tn $Task /tr $tr /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
-  # laufende Aufgabe beenden, damit sie mit dem neuen Code startet (schtasks /run allein tut das nicht)
-  schtasks /end /tn $Task 2>$null | Out-Null
+  # Umgebungsvariablen fuer den Prozess (Ports, optional Suite-Dir)
+  $taskEnv = @{
+    "ADDON_UI_PORT" = [string]$uiPort
+    "ADDON_BRIDGE_PORT" = [string]$bridgePort
+    "PYTHONUNBUFFERED" = "1"
+  }
+  if ($SuiteDir) { $taskEnv["ZENDURE_SUITE_DIR"] = $SuiteDir }
+  $action = New-ScheduledTaskAction -Execute $pyw -Argument "addon.py" -WorkingDirectory $Target
+  $trigger = New-ScheduledTaskTrigger -AtStartup
+  $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  # Idempotent anlegen (vorhandene entfernen wie Register-ScheduledTask -Force)
+  Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "Zendure MQTT Add-on" -Force | Out-Null
+  Write-Host "  Aufgabe registriert: $Task"
+  if ($LASTEXITCODE -ne 0) { Write-Host "  Warnung: Register-ScheduledTask meldete Fehlercode $LASTEXITCODE" }
+  # laufende Instanz beenden, damit sie mit neuem Code startet
+  Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 500
-  schtasks /run /tn $Task | Out-Null
+  Start-ScheduledTask -TaskName $Task
 } else {
   Write-Host "==> Autostart-Aufgabe uebersprungen (-NoTask)"
   Write-Host "    Start manuell: powershell -WindowStyle Hidden -Command `"cd '$Target'; python addon.py`""
 }
 
-Start-Sleep -Seconds 2
+if (-not $NoTask) {
+  Start-Sleep -Seconds 2
+}
 Write-Host ""
 Write-Host "Fertig. Einrichtungsassistent: http://127.0.0.1:$uiPort/"
 if ($uiPw) { Write-Host "UI-Login: admin / $uiPw   (auch in $cfgPath -> ui.password)" }
-Start-Process "http://127.0.0.1:$uiPort/"
+if ($NoTask) {
+  Write-Host "Tipp: Autostart uebersprungen (-NoTask). Starte den Dienst manuell:"
+  Write-Host "  powershell -WindowStyle Hidden -Command \"cd '$Target'; python addon.py\""
+  Write-Host "Danach oeffne: http://127.0.0.1:$uiPort/"
+} else {
+  $retries = 0
+  while ($retries -lt 10) {
+    try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:$uiPort/" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; break } catch { $retries++ ; Start-Sleep -Milliseconds 500 }
+  }
+  if ($retries -ge 10) { Write-Host "Dienst antwortet (noch) nicht – oeffne spaeter: http://127.0.0.1:$uiPort/" }
+  else { Start-Process "http://127.0.0.1:$uiPort/" }
+}
 Read-Host "Enter zum Beenden"
