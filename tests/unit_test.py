@@ -181,6 +181,18 @@ d4 = m.CONFIG["devices"][0]; d4["dryRun"] = False; d4.pop("_autoModelAt", None)
 m.on_mqtt_message(None, None, msg)
 check("scharf: autoModel-Reset gesendet", any("autoModel" in str(c) for _, c in sent2), sent2)
 
+# ---------- aktiver getAll-Poll: properties/read mit getAll (wie zendure_ha) ----------
+ga = []
+orig_pub_cmd = m._publish_cmd
+m._publish_cmd = lambda dd, tail, cmd_: (ga.append((tail, cmd_)), (True, "t"))[1]
+dg = {"name": "hg", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D"}
+try:
+    m._request_getAll(dg)
+    check("getAll -> properties/read", len(ga) == 1 and ga[0][0] == "properties/read", ga)
+    check("getAll Payload hat properties-getAll", ga and ga[0][1].get("properties") == ["getAll"], ga[0][1] if ga else None)
+finally:
+    m._publish_cmd = orig_pub_cmd
+
 # ---------- broker_setup ohne Geraete ----------
 m.CONFIG["devices"] = []
 m.CONFIG["broker"] = {"host": "", "port": 0, "user": "u", "password": "p", "configured": False}
