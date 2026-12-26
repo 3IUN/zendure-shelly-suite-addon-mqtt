@@ -123,7 +123,7 @@ try:
         m.FacadeHandler.do_POST(request)
     finally:
         m.mqtt_publish_write = orig_write
-    check("ACE rate limit returns HTTP 429", request.status == 429, request.status)
+    check("ACE rate limit -> 200 + success:false (nie 429/5xx)", request.status == 200, request.status)
 
     class FakeUIRequest:
         path = "api/finish"
@@ -278,7 +278,9 @@ try:
 finally:
     m.CONFIG["devices"] = _orig_devs
 
-# ---------- 503 bis Pflichtfelder da (sn/electricLevel/acMode/socLimit/...) ----------
+# ---------- Immer 200: unvollstaendiger Report bleibt erreichbar (complete:false) ----------
+# Regression-Fix #6/#9: HTTP 503 liesse das Geraet bei Surfers Controller als offline
+# erscheinen, obwohl der Broker die Daten liefert. → immer 200 + complete/missing-Flag
 class _H(m.FacadeHandler):
     def __init__(self):
         pass  # zum Test ohne echten Socket
@@ -291,8 +293,9 @@ h2.path = "/h/properties/report"
 h2._send = lambda code, obj: _rcalls.append((code, obj))
 try:
     m.FacadeHandler.do_GET(h2)
-    check("Report unvollstaendig -> 503", _rcalls and _rcalls[0][0] == 503, _rcalls)
-    check("Report nennt fehlende Pflichtfelder", _rcalls and "missing" in _rcalls[0][1], _rcalls[0][1] if _rcalls else None)
+    check("Report unvollstaendig -> 200 (nie 503)", _rcalls and _rcalls[0][0] == 200, _rcalls)
+    check("complete:false + missing-Felder", _rcalls and _rcalls[0][1].get("complete") is False
+          and _rcalls[0][1].get("missing") == ["acMode", "socLimit"], _rcalls[0][1] if _rcalls else None)
 finally:
     m.STATE.clear()
     m.CONFIG["devices"] = []

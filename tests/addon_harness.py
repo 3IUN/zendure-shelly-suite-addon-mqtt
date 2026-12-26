@@ -169,7 +169,8 @@ reset([device("s", "nVyeqM")], connected=False)
 ok, info = m.mqtt_send_power(m.CONFIG["devices"][0], 100)
 check("MQTT getrennt: Write schlaegt fehl", ok is False, info)
 
-# --- 7) Fehlerfall: unvollstaendiger Report -> 503 ---
+# --- 7) Fehlerfall: unvollstaendiger Report -> 200 + complete:false (nie 503, sonst gilt das
+#        Geraet bei Surfers Controller als offline -> Regression #6/#9) ---
 class _FH(m.FacadeHandler):
     def __init__(self): pass
 m.STATE.clear()
@@ -179,17 +180,21 @@ _out = []
 h = _FH(); h.path = "/s/properties/report"; h._send = lambda c, o: _out.append((c, o))
 try:
     m.FacadeHandler.do_GET(h)
-    check("Unvollstaendiger Report -> 503 (statt 200)", _out and _out[0][0] == 503, _out[0][1] if _out else None)
+    check("Unvollstaendiger Report -> 200 (nie 503), complete:false",
+          _out and _out[0][0] == 200 and _out[0][1].get("complete") is False and _out[0][1].get("missing") == ["acMode", "socLimit"],
+          _out[0][1] if _out else None)
 finally:
     m.STATE.clear()
 
-# --- 8) vollstaendiger Report -> 200 ---
+# --- 8) vollstaendiger Report -> 200 + complete:true ---
 seed_state("s", electricLevel=40, acMode=2, socLimit=0, outputHomePower=500, gridInputPower=0)
 _out2 = []
 h2 = _FH(); h2.path = "/s/properties/report"; h2._send = lambda c, o: _out2.append((c, o))
 try:
     m.FacadeHandler.do_GET(h2)
-    check("Vollstaendiger Report -> 200", _out2 and _out2[0][0] == 200, _out2[0][1] if _out2 else None)
+    check("Vollstaendiger Report -> 200 + complete:true",
+          _out2 and _out2[0][0] == 200 and _out2[0][1].get("complete") is True,
+          _out2[0][1] if _out2 else None)
 finally:
     m.STATE.clear()
 

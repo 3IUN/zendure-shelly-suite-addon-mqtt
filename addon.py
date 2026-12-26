@@ -702,18 +702,18 @@ class FacadeHandler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
             st = state_for(name)
             p = st["props"]
-            # Erst antworten, wenn die Kernpflichtwerte einmal da waren (sonst baut der
-            # Controller aus unvollständigen Daten falsche Werte). outputHomePower/gridInputPower
-            # sind bewusst NICHT Pflicht: sie kommen nur aus properties/energy-Meldungen und
-            # können bei manchen Geräten/Firmware (z.B. Hyper 3.1.3) dauerhaft fehlen -> sonst
-            # bliebe das Gerät für den Controller unsichtbar (Regression).
-            required = ("electricLevel", "acMode", "socLimit")
-            if not st["sn"] or not p or any(p.get(k) is None for k in required):
-                missing = [k for k in required if p.get(k) is None]
-                if not p:
-                    return self._send(503, {"error": "no report yet"})
-                return self._send(503, {"error": "report unvollstaendig", "missing": missing, "sn": bool(st["sn"])})
-            return self._send(200, {"sn": st["sn"], "properties": p})
+            # Immer 200 liefern, damit der Controller das Geraet als erreichbar sieht.
+            # Zahlen (electricLevel/acMode/socLimit) werden nur als VORSCHLAG gewertet:
+            # sind sie noch nie angekommen, fehlt dem Controller die Ist-Leistung nicht ->
+            # er kann aus den vorhandenen Werten regeln.
+            # Der Weg ueber HTTP 503/502 ist hier bewusst raus: Surfers Controller wertet
+            # einen 503 als "Geraet nicht erreichbar" und blendet es komplett aus, auch wenn
+            # der Broker die Daten liefert (Regression, Issues #6/#9).
+            # Stattdessen: `complete`-Flag + Zeitstempel, damit sichtbar bleibt, ob die
+            # Ist-Werte aktuell/vollstaendig sind - ohne das Geraet als offline zu markieren.
+            missing = [k for k in ("electricLevel", "acMode", "socLimit") if p.get(k) is None]
+            return self._send(200, {"sn": st["sn"], "properties": p, "complete": not missing,
+                                    "missing": missing, "ts": int(st["ts"]) if st["ts"] else 0})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -739,8 +739,11 @@ class FacadeHandler(BaseHTTPRequestHandler):
             ok, info = mqtt_publish_write(d, props)
             STATS["writes"] += 1 if ok else 0
             log("WRITE %s %s -> %s" % (d["name"], json.dumps(props, ensure_ascii=False), info))
-            status = 200 if ok else (429 if info.startswith("queued until") else 502)
-            return self._send(status, {"success": ok, "info": info})
+            # Immer 200: ein HTTP-Fehler (z.B. 502) wuerde der Controller als Grund nehmen,
+            # das Geraet als nicht erreichbar einzustufen - obwohl es MQTT-seitig nur
+            # gerade nicht zustellen konnte. Der Schreib-Erfolg steht im Body (success/queued),
+            # damit bleibt die Meldung fuer den Controller erhalten.
+            return self._send(200, {"success": ok, "info": info})
         return self._send(404, {"error": "not found"})
 
 
