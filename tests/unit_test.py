@@ -297,6 +297,25 @@ try:
 finally:
     m.urlopen = _orig_url_lr
 
+# ---------- iot/-Praefix im eingehenden Topic wird normalisiert (zendure-ha kompatibel) ----------
+_orig_devs2 = m.CONFIG.get("devices", [])
+m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D"}]
+m.STATE.clear()
+_iot_msg = types.SimpleNamespace(topic="iot/gDa3tb/D/properties/read/reply",
+    payload=json.dumps({"properties": {"acMode": 2, "socLimit": 0}, "sn": "SN1"}).encode())
+try:
+    m.on_mqtt_message(None, None, _iot_msg)
+    st = m.state_for("h")
+    check("iot/-Topic: read/reply verarbeitet", st["props"].get("acMode") == 2
+          and st["props"].get("socLimit") == 0 and st["sn"] == "SN1", (st["props"], st["sn"]))
+    _iot_msg2 = types.SimpleNamespace(topic="iot/gDa3tb/D/properties/report",
+        payload=json.dumps({"properties": {"acMode": 1}}).encode())
+    m.on_mqtt_message(None, None, _iot_msg2)
+    check("iot/-Topic: report verarbeitet", m.state_for("h")["props"].get("acMode") == 1, m.state_for("h")["props"])
+finally:
+    m.CONFIG["devices"] = _orig_devs2
+    m.STATE.clear()
+
 # ---------- packData: auch als eigene/nur-packData-Meldung durchreichen ----------
 _orig_devs = m.CONFIG.get("devices", [])
 m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D", "dryRun": True}]

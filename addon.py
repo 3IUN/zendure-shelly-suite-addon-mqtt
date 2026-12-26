@@ -255,7 +255,17 @@ def _find_bound_ace(hub):
 def on_mqtt_message(client, userdata, msg):
     try:
         topic = msg.topic
-        parts = topic.lstrip("/").split("/", 3)
+        # Optionales 'iot/'-Praefix und fuehrende '/' entfernen. Zendure sendet/antwortet
+        # auf beidem: 'iot/<prod>/<dev>/<sub>' und '/<prod>/<dev>/<sub>' (zendure_ha
+        # subscribed kommentarlos beides). Ohne diese Normalisierung wuerde ein
+        # 'iot/'-Topic als prod='iot', dev='<prod>' fehlgeparst und die getAll-Antwort
+        # (properties/read/reply) verworfen -> Report bleibt leer -> 503 -> Geraet offline.
+        seg = topic
+        while seg.startswith("/"):
+            seg = seg[1:]
+        if seg.startswith("iot/"):
+            seg = seg[4:]
+        parts = seg.split("/", 3)
         if len(parts) < 3:
             return
         prod, dev = parts[0], parts[1]
