@@ -876,39 +876,59 @@ def sys_checks():
     return items
 
 
+def latest_release_tag(repo, api="https://api.github.com/repos/%s/releases/latest"):
+    """Neuestes veroeffentlichtes Release-Tag (uber die GitHub-API).
+    main ist nicht zwingend getestet - wir holen grundsaetzlich nur aus Releases
+    (wie Surfer es fordert), nie von main."""
+    try:
+        req = Request(api % repo, headers={"Accept": "application/vnd.github+json",
+                                           "User-Agent": "zendure-addon"})
+        with urlopen(req, timeout=20) as r:
+            return json.load(r).get("tag_name")
+    except Exception as e:
+        log("latest_release_tag(%s): %s" % (repo, e))
+        return None
+
+
 def suite_fetch():
-    """Surfer-Suite von GitHub holen (shelly_script -> ~/zendure)."""
+    """Surfer-Suite aus dem neuesten Release holen (zendure_suite.zip Artefakt -> ~/zendure)."""
     if suite_check()["installed"]:
         return True, "Suite ist schon da: " + suite_dir()
+    tag = latest_release_tag("surfer1264/Zendure-Stuff")
+    if not tag:
+        return False, "Konnte neuestes Release-Tag nicht ermitteln (Fehler/OFFLINE)"
     target = os.environ.get("ZENDURE_SUITE_DIR") or os.path.join(os.path.expanduser("~"), "zendure")
+    # Ziel: das Release-Artefakt zendure_suite.zip (700 kB, nur der getestete Stand).
+    # Das komplette Zendure-Stuff-Repo (oder main) wird bewusst NICHT geholt.
+    urls = [
+        "https://github.com/surfer1264/Zendure-Stuff/releases/download/%s/zendure_suite.zip" % tag,
+        "https://codeload.github.com/surfer1264/Zendure-Stuff/zip/refs/tags/%s" % tag,
+    ]
     tmp = tempfile.mkdtemp(prefix="zendure-suite-")
     try:
-        if shutil.which("git"):
-            rc, out = run_cmd(["git", "clone", "--depth", "1",
-                               "https://github.com/surfer1264/Zendure-Stuff.git", tmp], timeout=300)
-            if rc != 0:
-                return False, "git clone fehlgeschlagen:\n" + out[-2000:]
-            src = os.path.join(tmp, "shelly_script")
-            if not os.path.isdir(src):
-                return False, "shelly_script/ nicht im Repo gefunden"
-        else:
-            # Fallback: ZIP
-            import zipfile
-            z = os.path.join(tmp, "suite.zip")
-            with urlopen("https://codeload.github.com/surfer1264/Zendure-Stuff/zip/refs/heads/main", timeout=120) as r, open(z, "wb") as f:
-                f.write(r.read())
-            with zipfile.ZipFile(z) as zf:
-                zf.extractall(tmp)
-            src = None
-            for root, dirs, files in os.walk(tmp):
-                if os.path.basename(root) == "shelly_script":
-                    src = root
+        import zipfile
+        last_err = None
+        src = None
+        for u in urls:
+            try:
+                z = os.path.join(tmp, "suite.zip")
+                with urlopen(u, timeout=120) as r, open(z, "wb") as f:
+                    f.write(r.read())
+                with zipfile.ZipFile(z) as zf:
+                    zf.extractall(tmp)
+                for root, dirs, files in os.walk(tmp):
+                    if os.path.basename(root) == "shelly_script":
+                        src = root
+                        break
+                if src:
                     break
-            if not src:
-                return False, "shelly_script/ nicht im ZIP gefunden"
+            except Exception as e:
+                last_err = e
+        if not src:
+            return False, "Suite-ZIP aus Release %s konnte nicht entpackt werden: %s" % (tag, last_err)
         shutil.copytree(src, target, dirs_exist_ok=True)
-        log("Surfer-Suite nach %s kopiert" % target)
-        return True, "Surfer-Suite geholt: " + target
+        log("Surfer-Suite (Release %s) nach %s kopiert" % (tag, target))
+        return True, "Surfer-Suite (v%s) geholt: %s" % (tag, target)
     except Exception as e:
         return False, "Fehler: %s" % e
     finally:
@@ -954,28 +974,35 @@ def sys_install(ids):
 
 
 # --------------------------------------------------------------------------- #
-#  Updater (kein Release-Bezug): aktuelle main von GitHub holen und einspielen
+#  Updater (Release-bezogen): neuestes Release-Tag dieses Add-ons holen und einspielen
 # --------------------------------------------------------------------------- #
 def update_addon():
-    """Holt die aktuelle main-Version dieses Add-ons von GitHub (codeload-ZIP)
-    und ersetzt die Programmdateien im APP_DIR. addon_config.json bleibt erhalten.
-    Linux: startet den systemd-Dienst danach neu. Kein Release-Tag notwendig."""
+    """Holt das neueste Release-Tag dieses Add-ons von GitHub (codeload-ZIP) und
+    ersetzt die Programmdateien im APP_DIR. addon_config.json bleibt erhalten.
+    Linux: startet den systemd-Dienst danach neu.
+    Es wird bewusst NUR aus einem veroeffentlichten Release geholt, nie von main
+    (main ist nicht zwingend getestet - wie auch Surfer es fordert)."""
     tmp = tempfile.mkdtemp(prefix="zendure-addon-update-")
     try:
+        tag = latest_release_tag("3IUN/zendure-shelly-suite-addon-mqtt")
+        if not tag:
+            return False, "Kein Release-Tag gefunden (Fehler/OFFLINE)"
         import zipfile
         z = os.path.join(tmp, "app.zip")
-        zip_url = "https://codeload.github.com/3IUN/zendure-shelly-suite-addon-mqtt/zip/refs/heads/main"
+        zip_url = "https://codeload.github.com/3IUN/zendure-shelly-suite-addon-mqtt/zip/refs/tags/%s" % tag
         with urlopen(zip_url, timeout=120) as r, open(z, "wb") as f:
             f.write(r.read())
         with zipfile.ZipFile(z) as zf:
             zf.extractall(tmp)
         src = None
+        top = "zendure-shelly-suite-addon-mqtt-%s" % tag
         for root, dirs, files in os.walk(tmp):
-            if os.path.basename(root) == "zendure-shelly-suite-addon-mqtt-main":
+            if os.path.basename(root) in (top, "zendure-shelly-suite-addon-mqtt-main"):
                 src = root
                 break
         if not src:
             return False, "Repo-Ordner nicht im ZIP gefunden"
+        log("Update: Release %s wird eingespielt" % tag)
 
         keep = {"addon_config.json"}
         replaced = []
