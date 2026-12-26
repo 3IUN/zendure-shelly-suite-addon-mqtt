@@ -105,7 +105,7 @@
     </div>
     <div id="devBox" class="hidden">
       <table>
-        <thead><tr><th>Add</th><th>Name (URL)</th><th>Label</th><th>Gerät (SN)</th><th>dryRun</th></tr></thead>
+        <thead><tr><th>Add</th><th>Name (URL)</th><th>Label</th><th>Gerät (SN)</th><th>dryRun</th><th>Zugang</th></tr></thead>
         <tbody id="devRows"></tbody>
       </table>
       <div class="row" style="margin-top:12px">
@@ -161,6 +161,7 @@
       <button class="sec" onclick="toggleAll(false)">alle scharf (dryRun aus)</button>
       <button class="sec" onclick="syncController()">→ Controller aktualisieren</button>
       <button class="sec" onclick="reload()">Aktualisieren</button>
+      <button class="sec" onclick="openSetup()">Setup erneut öffnen</button>
     </div>
     <div class="row" style="margin-top:8px">
       <button onclick="doUpdate()">Nach Update suchen</button>
@@ -273,6 +274,16 @@ async function fetchCloud(){
   } catch(e){ $('cloudMsg').textContent = 'Fehler: '+e.message; }
 }
 
+function isHyper(d){
+  return /^(gDa3tb|B3Dxda|ja72u0)$/i.test((d&&d.prodkey)||'');
+}
+function accessSelect(i, d){
+  if (!isHyper(d)) return '<span class="mut">—</span>';
+  return '<select id="acc'+i+'" title="Zugangsprotokoll der Hyper-Firmware">'
+    + '<option value="v2">v2 (akt.)</option>'
+    + '<option value="v1">v1 (hemsep)</option></select>';
+}
+
 function renderDevRows(){
   let h = '';
   CLOUD_DEVS.forEach(function(d, i){
@@ -281,7 +292,8 @@ function renderDevRows(){
        + '<td><input type="text" id="nm'+i+'" value="'+esc(nm)+'" style="min-width:90px;width:100px"></td>'
        + '<td><input type="text" id="lb'+i+'" value="'+esc(d.product||('Gerät '+(i+1)))+'" style="min-width:110px;width:140px"></td>'
        + '<td>'+esc(d.sn)+'<br><span class="mut">'+esc(d.prodkey)+' / '+esc(d.deviceId)+'</span></td>'
-       + '<td><input type="checkbox" id="dr'+i+'" checked></td></tr>';
+       + '<td><input type="checkbox" id="dr'+i+'" checked></td>'
+       + '<td>'+accessSelect(i, d)+'</td></tr>';
   });
   $('devRows').innerHTML = h;
 }
@@ -303,8 +315,11 @@ async function saveDevices(){
     while (seen.has(nm)) nm += '_';
     seen.add(nm);
     const d = CLOUD_DEVS[i];
-    devs.push({name: nm, label: $('lb'+i).value.trim() || nm, sn: d.sn, product: d.product,
-               deviceId: d.deviceId, prodkey: d.prodkey, dryRun: $('dr'+i).checked});
+    const acc = isHyper(d) && $('acc'+i) ? $('acc'+i).value : 'v2';
+    const dev = {name: nm, label: $('lb'+i).value.trim() || nm, sn: d.sn, product: d.product,
+               deviceId: d.deviceId, prodkey: d.prodkey, dryRun: $('dr'+i).checked};
+    if (acc === 'v1') dev.hyper_proto = 'hemsep';
+    devs.push(dev);
   }
   if (devs.length===0){ $('devMsg').textContent='Kein Gerät ausgewählt.'; return; }
   try {
@@ -441,12 +456,14 @@ async function reload(){
     const st = await api('api/status');
     const devs = st.devices || [];
     LAST_DEVICES = devs;
-    let h = '<table><thead><tr><th>Name</th><th>Label</th><th>Report</th><th>dryRun</th><th></th></tr></thead><tbody>';
+    let h = '<table><thead><tr><th>Name</th><th>Label</th><th>Report</th><th>dryRun</th><th>Zugang</th><th></th></tr></thead><tbody>';
     for (let i = 0; i < devs.length; i++) {
       const d = devs[i];
+      const acc = d.kind === 'hyper' ? '<select id="hp'+i+'" onchange="setHyperProto('+i+')"><option value="v2"'+(d.hyper_proto?'':' selected')+'>v2</option><option value="v1"'+(d.hyper_proto==='hemsep'?' selected':'')+'>v1</option></select>' : '<span class="mut">—</span>';
       h += '<tr><td>'+esc(d.name)+'</td><td>'+esc(d.label)+'</td>'
         + '<td>'+(d.report_age==null?'<span class="mut">noch keiner</span>':d.report_age+' s')+'</td>'
         + '<td><span class="pill '+(d.dryRun?'on':'off')+'">'+(d.dryRun?'an':'SCHARF')+'</span></td>'
+        + '<td>'+acc+'</td>'
         + '<td><button class="sec" onclick="toggleIdx(' + i + ',' + (d.dryRun?'false':'true') + ')">'
         + (d.dryRun?'scharf schalten':'auf dryRun')+'</button></td></tr>';
     }
@@ -471,6 +488,27 @@ async function toggleIdx(i, dryRun){
 async function toggleAll(dryRun){
   await api('api/dryrun', {dryRun: dryRun});
   await reload();
+}
+
+async function setHyperProto(i){
+  const d = LAST_DEVICES[i];
+  if (!d) return;
+  const el = $('hp'+i);
+  if (!el) return;
+  const proto = el.value;
+  try {
+    const j = await api('api/device/hyper_proto', {name: d.name, proto: proto});
+    $('cfgMsg').textContent = j.ok ? ('✔ '+esc(d.name)+': Zugang '+(j.hyper_proto ? 'v1 (hemsep)' : 'v2 (akt.)')) : ('✘ '+(j.error||'Fehler'));
+  } catch(e){ $('cfgMsg').textContent = 'Fehler: '+e.message; }
+}
+
+// Assistent erneut oeffnen (mehrfach wiederholbar, ohne Geräte/Config zu verlieren)
+async function openSetup(){
+  await api('api/setup/reopen', {});
+  document.getElementById('steps').classList.remove('hidden');
+  document.getElementById('configView').classList.add('hidden');
+  $('subtitle').textContent = 'Einrichtung';
+  goto(2);
 }
 
 async function doUpdate(){

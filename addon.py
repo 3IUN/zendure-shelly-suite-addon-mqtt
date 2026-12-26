@@ -1336,6 +1336,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 st = state_for(d["name"])
                 devs.append({"name": d["name"], "label": d.get("label", ""),
                              "dryRun": bool(d.get("dryRun", True)),
+                             "kind": device_kind(d),
+                             "hyper_proto": d.get("hyper_proto"),
                              "report_age": (round(time.time() - st["ts"]) if st["ts"] else None),
                              "soc": st["props"].get("electricLevel"),
                              "ts": st["ts"]})
@@ -1406,6 +1408,9 @@ class UIHandler(BaseHTTPRequestHandler):
                         "deviceId": d.get("deviceId", ""),
                         "prodkey": d.get("prodkey", ""),
                         "dryRun": bool(d.get("dryRun", True)),
+                        # Hyper: Zugangsprotokoll waehlbar (v2=deviceAutomation Standard,
+                        # v1=hemsep fuer Firmware, die den neueren Weg nicht annimmt)
+                        "hyper_proto": d.get("hyper_proto") or None,
                     })
                 _ace_cancel_pending()
                 CONFIG["devices"] = clean
@@ -1459,6 +1464,26 @@ class UIHandler(BaseHTTPRequestHandler):
                     for d in CONFIG.get("devices", []):
                         d["dryRun"] = val
                 save_config()
+                return self._json(200, {"ok": True})
+            if path == "api/device/hyper_proto":
+                name = (body.get("name") or "").strip()
+                mode = (body.get("proto") or "").strip().lower()
+                d = find_device(name) if name else None
+                if d is None:
+                    return self._json(400, {"ok": False, "error": "Gerät nicht gefunden"})
+                if device_kind(d) != "hyper":
+                    return self._json(400, {"ok": False, "error": "Zugangs-Protokoll nur für Hyper"})
+                # v2 -> deviceAutomation (Standard); v1 -> hemsep (alt)
+                if mode in ("v1", "hemsep"):
+                    d["hyper_proto"] = "hemsep"
+                elif mode in ("v2", "auto", ""):
+                    d.pop("hyper_proto", None)
+                else:
+                    return self._json(400, {"ok": False, "error": "proto muss v1 oder v2 sein"})
+                save_config()
+                return self._json(200, {"ok": True, "hyper_proto": d.get("hyper_proto")})
+            if path == "api/setup/reopen":
+                # Assistent wird clientseitig wieder eingeblendet (mehrfach wiederholbar); hier nur OK.
                 return self._json(200, {"ok": True})
             if path == "api/configurator/start":
                 sd = suite_dir()
