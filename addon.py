@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.10"
+APP_VERSION = "0.2.0-alpha.11"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -1129,11 +1129,13 @@ def latest_release_tag(repo, api="https://api.github.com/repos/%s/releases/lates
     except Exception as e:
         log("latest_release_tag(%s) latest: %s" % (repo, e))
     try:
-        data = _get("https://api.github.com/repos/%s/releases?per_page=10" % repo)
+        data = _get("https://api.github.com/repos/%s/releases?per_page=100" % repo)
         if isinstance(data, list):
-            for r in data:
-                if not r.get("draft") and r.get("tag_name"):
-                    return r["tag_name"]
+            # GitHub sortiert die Liste NICHT nach Datum (alpha.10 stand hinter alpha.5) ->
+            # das neueste Release explizit nach Veroeffentlichungsdatum waehlen.
+            cands = [r for r in data if not r.get("draft") and r.get("tag_name")]
+            if cands:
+                return max(cands, key=lambda r: r.get("published_at") or r.get("created_at") or "")["tag_name"]
     except Exception as e:
         log("latest_release_tag(%s) list: %s" % (repo, e))
     return None

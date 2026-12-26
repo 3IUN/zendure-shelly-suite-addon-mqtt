@@ -320,6 +320,23 @@ try:
 finally:
     m.urlopen = _orig_url_lr
 
+# ---------- latest_release_tag: GitHub-Liste ist String-sortiert (alpha.10 hinter alpha.5) -> nach Datum waehlen ----------
+_lr2 = iter([
+    _FakeResp(b'{}'),
+    _FakeResp(json.dumps([
+        {"draft": False, "tag_name": "v0.2.0-alpha.9", "published_at": "2026-12-26T21:45:21Z"},
+        {"draft": False, "tag_name": "v0.2.0-alpha.5", "published_at": "2026-12-26T09:11:09Z"},
+        {"draft": False, "tag_name": "v0.2.0-alpha.10", "published_at": "2026-12-26T22:24:32Z"},
+        {"draft": True,  "tag_name": "v0.2.0-alpha.99", "published_at": "2026-12-27T00:00:00Z"},
+    ]).encode()),
+])
+m.urlopen = lambda url, timeout=0: next(_lr2)
+try:
+    check("latest_release_tag waehlt neuestes nach Datum (alpha.10 > alpha.9, Draft ignoriert)",
+          m.latest_release_tag("3IUN/x") == "v0.2.0-alpha.10")
+finally:
+    m.urlopen = _orig_url_lr
+
 # ---------- iot/-Praefix im eingehenden Topic wird normalisiert (zendure-ha kompatibel) ----------
 _orig_devs2 = m.CONFIG.get("devices", [])
 m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D"}]
