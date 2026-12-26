@@ -201,6 +201,13 @@ def on_mqtt_connect(client, userdata, flags, rc, *args):
             client.subscribe("#", 0)
         except Exception as e:
             log("MQTT subscribe: %s" % e)
+        _ensure_getall_poll()
+        # Beim Connect sofort den vollen Report anfordern (nicht erst nach 60 s)
+        for dd in CONFIG.get("devices", []):
+            try:
+                _request_getAll(dd)
+            except Exception:
+                pass
     else:
         log("MQTT connect fehlgeschlagen (rc=%s)" % (rc,))
 
@@ -418,6 +425,44 @@ def _publish_cmd(d, topic_tail, command):
     except Exception as e:
         return False, str(e)
     return True, topic
+
+
+def _request_getAll(d):
+    """Vollen Report aktiv anfordern (wie zendure_ha: properties/read mit getAll).
+    Manche Geräte/Firmware (z.B. Hyper 3.1.3) pushen acMode/socLimit/sn sonst nie -
+    die Bridge waere sonst auf den passiven Report angewiesen und der Controller
+    sieht unvollstaendige Daten (Regression #6/#9)."""
+    return _publish_cmd(d, "properties/read", {"properties": ["getAll"]})
+
+
+_GETALL_INTERVAL = 60.0
+
+
+def _getall_poll():
+    """Periodisch properties/read (getAll) fuer alle gerouteten Geraete senden.
+    wie zendure_ha alle 60 s; assertet, dass die Kernfelder irgendwann ankommen."""
+    while True:
+        with LOCK:
+            c = MQTT_CLIENT
+            connected = MQTT_CONNECTED
+        if c is not None and connected:
+            for dd in CONFIG.get("devices", []):
+                try:
+                    _request_getAll(dd)
+                except Exception:
+                    pass
+        time.sleep(_GETALL_INTERVAL)
+
+
+_poll_thread = None
+
+
+def _ensure_getall_poll():
+    global _poll_thread
+    if _poll_thread is not None and _poll_thread.is_alive():
+        return
+    _poll_thread = threading.Thread(target=_getall_poll, daemon=True, name="getall-poll")
+    _poll_thread.start()
 
 
 def _limits_props(watts):
