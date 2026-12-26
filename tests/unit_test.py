@@ -281,7 +281,7 @@ def _fake_grab(url, timeout=0):
     _upd_urls.append(url)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        pf = "zendure-shelly-suite-addon-mqtt-v0.2.0-alpha.6/"
+        pf = "zendure-shelly-suite-addon-mqtt-0.2.0-alpha.6/"   # GitHub entfernt das fuehrende v
         z.writestr(pf + "addon.py", "# new")
         z.writestr(pf + "wizard.html", "<new>")
         z.writestr(pf + "README.md", "readme")

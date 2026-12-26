@@ -18,6 +18,7 @@ Konfiguration: addon_config.json neben diesem Script (nicht ins Repo!).
 """
 import base64
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -37,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.5"
+APP_VERSION = "0.2.0-alpha.10"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -63,6 +64,7 @@ except Exception:  # paho-mqtt fehlt -> Wizard installiert es
     mqtt = None
 
 LOCK = threading.Lock()
+STATE_LOCK = threading.RLock()   # schuetzt STATE gegen parallelen Zugriff MQTT-Thread <-> HTTP-Threads
 RUNTIME = {"ui_port": 8790, "bridge_port": 8090}
 SF_HAKEY = "C*dafwArEOXK"
 USER_ID = 38555     # Standard-userId (wie im alten Zendure-HA; vom Cloud-Broker gesehen)
@@ -112,16 +114,26 @@ def load_config():
             if isinstance(data.get(k), dict):
                 cfg[k].update(data[k])
         if isinstance(data.get("devices"), list):
-            cfg["devices"] = data["devices"]
+            cfg["devices"] = [{k: v for k, v in d.items() if not str(k).startswith("_")}
+                              for d in data["devices"] if isinstance(d, dict)]
     except (OSError, ValueError):
         pass
     CONFIG = cfg
 
 
+def _persistable(cfg):
+    """Config ohne Laufzeit-Felder ('_lastMsgId', '_hemsUp', '_ace_il' ...) - die duerfen
+    nicht in addon_config.json landen (sonst gelten sie nach einem Neustart faelschlich weiter)."""
+    out = dict(cfg)
+    out["devices"] = [{k: v for k, v in d.items() if not str(k).startswith("_")}
+                      for d in cfg.get("devices", []) if isinstance(d, dict)]
+    return out
+
+
 def save_config():
     tmp = CONFIG_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(CONFIG, f, indent=1, ensure_ascii=False)
+        json.dump(_persistable(CONFIG), f, indent=1, ensure_ascii=False)
     if not IS_WIN:
         os.chmod(tmp, 0o600)
     os.replace(tmp, CONFIG_FILE)
@@ -192,13 +204,26 @@ def _rc_value(rc):
         return -1
 
 
+def _subscribe_topics():
+    """Nur die Topics der konfigurierten Geraete abonnieren (iot/<prod>/<dev>/# und
+    /<prod>/<dev>/#) - wie zendure_ha, statt den kompletten Broker ('#') mitzulesen.
+    Ohne Geraete bleibt es beim Wildcard (Einrichtung/Diagnose)."""
+    topics = []
+    for d in CONFIG.get("devices", []):
+        prod, dev = d.get("prodkey"), d.get("deviceId")
+        if prod and dev:
+            topics += ["iot/%s/%s/#" % (prod, dev), "/%s/%s/#" % (prod, dev)]
+    return topics or ["#"]
+
+
 def on_mqtt_connect(client, userdata, flags, rc, *args):
     global MQTT_CONNECTED
     if _rc_value(rc) == 0:
         MQTT_CONNECTED = True
         log("MQTT verbunden: %s:%s" % (CONFIG["broker"]["host"], CONFIG["broker"]["port"]))
         try:
-            client.subscribe("#", 0)
+            for t in _subscribe_topics():
+                client.subscribe(t, 0)
         except Exception as e:
             log("MQTT subscribe: %s" % e)
         _ensure_getall_poll()
@@ -272,7 +297,7 @@ def on_mqtt_message(client, userdata, msg):
         prod, dev = parts[0], parts[1]
         sub = parts[2] if len(parts) == 3 else parts[2] + "/" + parts[3]
         if sub not in ("properties/report", "properties/read/reply", "properties/energy",
-                       "register", "time-sync", "function/invoke/reply"):
+                       "register", "time-sync", "function/invoke/reply", "properties/write/reply"):
             return
         d = device_by_topic(prod, dev)
         if not d:
@@ -295,11 +320,12 @@ def on_mqtt_message(client, userdata, msg):
                 "zoneOffset": z[:3] + ":" + z[3:], "timestamp": int(time.time()),
                 "userId": user_id(), "messageId": payload.get("messageId", "none")})
             return
-        if sub == "function/invoke/reply":
-            if payload.get("messageId") == d.get("_lastMsgId"):
+        if sub in ("function/invoke/reply", "properties/write/reply"):
+            mid = _mid(payload.get("messageId"))
+            if _pending_ack(mid, sub) or (mid is not None and mid == d.get("_lastMsgId")):
                 d["_lastAck"] = time.time()
-                _pending_ack(payload.get("messageId"), "invoke/reply")
-                log("%s: Befehl bestaetigt (messageId %s)" % (d["name"], payload.get("messageId")))
+                d["_ackSeen"] = True     # Geraet quittiert -> Wartezeit/Retry sind sinnvoll
+                log("%s: Befehl bestaetigt (messageId %s)" % (d["name"], mid))
             return
         if sub == "properties/energy":
             pe = payload.get("properties") or {}
@@ -309,42 +335,46 @@ def on_mqtt_message(client, userdata, msg):
             if "outputPower" in pe:
                 m["outputHomePower"] = pe["outputPower"]
             if m:
-                st = state_for(d["name"])
-                st["props"].update(m)
-                st["ts"] = time.time()
+                with STATE_LOCK:
+                    st = state_for(d["name"])
+                    st["props"].update(m)
+                    st["ts"] = time.time()
             return
 
         props = payload.get("properties")
-        st = state_for(d["name"])
+        with STATE_LOCK:
+            st = state_for(d["name"])
+            if isinstance(props, dict):
+                st["props"].update(props)
+            # packData (Zellspannung/Temperatur je Pack) separat übernehmen – egal ob in
+            # `properties` oder als eigene Meldung (nur packData) → Watchdog-Zellschutz.
+            # partielle Updates werden je pack-sn gemerged (nur betroffene Einträge
+            # aktualisieren), damit minVol/maxTemp anderer Packs erhalten bleiben.
+            pd = None
+            if isinstance(props, dict) and isinstance(props.get("packData"), list):
+                pd = props["packData"]
+                # packData gehört nicht in properties – eigenes Feld auf gleicher Ebene
+                st["props"].pop("packData", None)
+            elif isinstance(payload.get("packData"), list):
+                pd = payload["packData"]
+            if pd is not None:
+                merged = st.get("packData") if isinstance(st.get("packData"), list) else []
+                by_sn = {p.get("sn"): p for p in merged if isinstance(p, dict) and p.get("sn")}
+                for p in pd:
+                    if not isinstance(p, dict) or not p.get("sn"):
+                        continue
+                    sn = p["sn"]
+                    if sn in by_sn:
+                        by_sn[sn].update(p)
+                    else:
+                        by_sn[sn] = dict(p)
+                st["packData"] = list(by_sn.values())
+            if payload.get("sn"):
+                st["sn"] = payload["sn"]
+            st["ts"] = time.time()
+            STATS["reports"] += 1
         if isinstance(props, dict):
-            st["props"].update(props)
-        # packData (Zellspannung/Temperatur je Pack) separat übernehmen – egal ob in
-        # `properties` oder als eigene Meldung (nur packData) → Watchdog-Zellschutz.
-        # partielle Updates werden je pack-sn gemerged (nur betroffene Einträge
-        # aktualisieren), damit minVol/maxTemp anderer Packs erhalten bleiben.
-        pd = None
-        if isinstance(props, dict) and isinstance(props.get("packData"), list):
-            pd = props["packData"]
-            # packData gehört nicht in properties – eigenes Feld auf gleicher Ebene
-            st["props"].pop("packData", None)
-        elif isinstance(payload.get("packData"), list):
-            pd = payload["packData"]
-        if pd is not None:
-            merged = st.get("packData") if isinstance(st.get("packData"), list) else []
-            by_sn = {p.get("sn"): p for p in merged if isinstance(p, dict) and p.get("sn")}
-            for p in pd:
-                if not isinstance(p, dict) or not p.get("sn"):
-                    continue
-                sn = p["sn"]
-                if sn in by_sn:
-                    by_sn[sn].update(p)
-                else:
-                    by_sn[sn] = dict(p)
-            st["packData"] = list(by_sn.values())
-        if payload.get("sn"):
-            st["sn"] = payload["sn"]
-        st["ts"] = time.time()
-        STATS["reports"] += 1
+            _pending_echo(d, props)
         # Hyper: autoModel != 0 (Geraeteautomatik/Meter) ueberstimmt die Grenzen -> auf 0 setzen
         if device_kind(d) == "hyper" and isinstance(props, dict) and props.get("autoModel", 0):
             now = time.time()
@@ -414,6 +444,7 @@ PROD_KIND = {
     "8bm93h": "ace",
 }
 MSG_SEQ = [0]
+MSG_LOCK = threading.Lock()
 ACE_LOCK = threading.Lock()
 ACE_PENDING = {}
 ACE_WRITE_INTERVAL = 30
@@ -435,12 +466,38 @@ def _pending_register(d, topic, command, msgid):
                           "puback": False, "acked": False, "tries": 0, "ack_by": ""}
 
 
+def _mid(v):
+    """messageId vereinheitlichen (Geraete echoen mal int, mal str)."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def _pending_ack(messageId, by):
+    """Markiert den offenen Befehl als bestaetigt. True, wenn er bekannt war."""
     with PENDING_LOCK:
         p = PENDING.get(messageId)
         if p:
             p["acked"] = True
             p["ack_by"] = by
+            return True
+    return False
+
+
+def _pending_echo(d, props):
+    """Report-Abgleich (Sollwert <-> gemeldeter Ist-Wert): spiegelt ein Report alle Werte eines
+    offenen properties/write wider, gilt der Befehl als angekommen - auch bei Firmware, die
+    keine write/reply schickt."""
+    with PENDING_LOCK:
+        for p in PENDING.values():
+            if p["acked"] or p["d"] != d.get("name") or not p["topic"].endswith("properties/write"):
+                continue
+            want = (p["cmd"].get("properties") or {})
+            if want and all(not isinstance(v, (list, dict)) and props.get(k) == v for k, v in want.items()):
+                p["acked"] = True
+                p["ack_by"] = "report"
+                d["_ackSeen"] = True
 
 
 def _pending_puback(messageId):
@@ -476,11 +533,15 @@ def _publish_cmd(d, topic_tail, command):
         connected = MQTT_CONNECTED
     if c is None or not connected:
         return False, "MQTT nicht verbunden"
-    MSG_SEQ[0] += 1
-    command["messageId"] = MSG_SEQ[0]
+    with MSG_LOCK:
+        MSG_SEQ[0] += 1
+        mid = MSG_SEQ[0]
+    command["messageId"] = mid
     command["timestamp"] = int(time.time())
     command["deviceId"] = d.get("deviceId", "")
-    d["_lastMsgId"] = MSG_SEQ[0]
+    d["_lastMsgId"] = mid
+    if topic_tail != "properties/read":
+        d["_ctlMsgId"] = mid      # juengster Steuerbefehl (getAll zaehlt nicht)
     topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), topic_tail)
     try:
         # QoS 1: Broker bestaetigt per PUBACK -> Verluste werden erkannt (Surfer #8).
@@ -534,27 +595,41 @@ def _ensure_getall_poll():
     _poll_thread.start()
 
 
+def _ack_collect(now):
+    """Offene Steuer-Befehle bestimmen, die wiederholt werden sollen (testbar, ohne Thread)."""
+    to_resend = []
+    with PENDING_LOCK:
+        stale = []
+        for m, p in list(PENDING.items()):
+            if not (p["puback"] and not p["acked"] and now - p["ts"] > PENDING_RETRY_SEC
+                    and p["tries"] < PENDING_MAX_TRIES
+                    and any(t in p["topic"] for t in ("properties/write", "function/invoke"))):
+                continue
+            dd = find_device(p["d"])
+            # Nur wiederholen, wenn (a) das Geraet nachweislich Befehle quittiert (sonst waere
+            # jeder Write ein doppelter Flash-Write) und (b) der Befehl nicht durch einen
+            # neueren Sollwert ueberholt wurde (sonst wuerde ein alter Wert den neuen ueberschreiben).
+            if dd is None or not dd.get("_ackSeen") or dd.get("_ctlMsgId") != m:
+                continue
+            stale.append(m)
+        for m in stale:
+            p = PENDING[m]
+            p["tries"] += 1
+            p["ts"] = now
+            to_resend.append((m, dict(p)))
+        # aufräumen abgelaufener Einträge
+        expired = [m for m, p in list(PENDING.items()) if now - p["ts"] > PENDING_MAX_AGE]
+        for m in expired:
+            PENDING.pop(m, None)
+    return to_resend
+
+
 def _ack_watchdog():
     """QoS-1-Wächter: offene Steuer-Befehle ohne Geräte-Ack nach Timeout 1x wiederholen.
     PUBACK (Broker) allein gilt nicht als Erfolg - erst wenn das Gerät antwortet. Nur
     Steuer-Topics (properties/write, function/invoke), nicht getAll-Read."""
     while True:
-        now = time.time()
-        to_resend = []
-        with PENDING_LOCK:
-            stale = [m for m, p in list(PENDING.items())
-                     if p["puback"] and not p["acked"] and now - p["ts"] > PENDING_RETRY_SEC
-                     and p["tries"] < PENDING_MAX_TRIES
-                     and any(t in p["topic"] for t in ("properties/write", "function/invoke"))]
-            for m in stale:
-                p = PENDING[m]
-                p["tries"] += 1
-                p["ts"] = now
-                to_resend.append((m, dict(p)))
-            # aufräumen abgelaufener Einträge
-            expired = [m for m, p in list(PENDING.items()) if now - p["ts"] > PENDING_MAX_AGE]
-            for m in expired:
-                PENDING.pop(m, None)
+        to_resend = _ack_collect(time.time())
         # Re-Send außerhalb des Locks
         for m, p in to_resend:
             with LOCK:
@@ -803,7 +878,9 @@ def _publish_write_wait_ack(d, tail_cmd):
     if not ok:
         return False, info
     msgid = tail_cmd[1].get("messageId")
-    deadline = time.time() + 3.0
+    # Nur warten, wenn das Geraet Befehle nachweislich quittiert; sonst blockiert jeder Write
+    # den HTTP-Aufruf des Controllers fuer nichts (Timeout-Risiko in Surfers Suite).
+    deadline = time.time() + (2.0 if d.get("_ackSeen") else 0.0)
     while time.time() < deadline:
         with PENDING_LOCK:
             p = PENDING.get(msgid)
@@ -886,7 +963,11 @@ class FacadeHandler(BaseHTTPRequestHandler):
         if not d:
             return self._send(404, {"error": "unknown device", "name": name})
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
-            st = state_for(name)
+            with STATE_LOCK:      # Schnappschuss: MQTT-Thread aendert den State parallel
+                _s = state_for(name)
+                st = {"sn": _s["sn"], "props": dict(_s["props"]),
+                      "packData": ([dict(x) for x in _s["packData"] if isinstance(x, dict)]
+                                   if isinstance(_s.get("packData"), list) else None)}
             p = st["props"]
             # Strenger Report-Check: Erst 200, wenn Seriennummer und die Kernpflichtwerte
             # (electricLevel/acMode/socLimit) einmal angekommen sind. Das ist die Schnittstelle,
@@ -1082,18 +1163,21 @@ def suite_fetch():
                 z = os.path.join(tmp, "suite.zip")
                 with urlopen(u, timeout=120) as r, open(z, "wb") as f:
                     f.write(r.read())
+                ex = os.path.join(tmp, "ex")          # eigener Ordner: suite.zip landet nicht im Ziel
+                shutil.rmtree(ex, ignore_errors=True)
+                os.makedirs(ex)
                 with zipfile.ZipFile(z) as zf:
-                    zf.extractall(tmp)
+                    zf.extractall(ex)
                 # Artefakt zendure_suite.zip: Inhalte liegen auf der Root-Ebene direkt
                 # (Controller/, Script_poller/, zendash_watch_API_ZenSDK/, stat/, suite.json)
                 # – dort gibt es KEIN `shelly_script`. Source-ZIP-Fallback: Unterordner
                 # `shelly_script`. Erkennung ueber den Marker `zendash_watch_API_ZenSDK`
                 # (gleiches Kriterium wie suite_dir/suite_check).
-                root_has_marker = os.path.isdir(os.path.join(tmp, "zendash_watch_API_ZenSDK"))
+                root_has_marker = os.path.isdir(os.path.join(ex, "zendash_watch_API_ZenSDK"))
                 if root_has_marker:
-                    src = tmp
+                    src = ex
                     break
-                for root, dirs, files in os.walk(tmp):
+                for root, dirs, files in os.walk(ex):
                     if os.path.basename(root) in ("zendash_watch_API_ZenSDK", "shelly_script"):
                         # bei shelly_script nimmt man den Ordner selbst, sonst den Elternordner
                         find_root = os.path.dirname(root)
@@ -1178,11 +1262,19 @@ def update_addon():
         with zipfile.ZipFile(z) as zf:
             zf.extractall(tmp)
         src = None
-        top = "zendure-shelly-suite-addon-mqtt-%s" % tag
+        # GitHub entfernt im Archiv-Ordnernamen ein fuehrendes "v" (Tag v0.2.0 -> repo-0.2.0)
+        tops = ("zendure-shelly-suite-addon-mqtt-%s" % tag,
+                "zendure-shelly-suite-addon-mqtt-%s" % tag.lstrip("vV"),
+                "zendure-shelly-suite-addon-mqtt-main")
         for root, dirs, files in os.walk(tmp):
-            if os.path.basename(root) in (top, "zendure-shelly-suite-addon-mqtt-main"):
+            if os.path.basename(root) in tops:
                 src = root
                 break
+        if not src:   # Fallback: einziger Top-Level-Ordner im ZIP mit addon.py
+            for e in os.listdir(tmp):
+                if os.path.isfile(os.path.join(tmp, e, "addon.py")):
+                    src = os.path.join(tmp, e)
+                    break
         if not src:
             return False, "Repo-Ordner nicht im ZIP gefunden"
         log("Update: Release %s wird eingespielt" % tag)
@@ -1539,7 +1631,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 u, p = base64.b64decode(h[6:]).decode("utf-8", "replace").split(":", 1)
             except Exception:
                 return False
-            return u == (ui.get("user") or "admin") and p == pw
+            return (hmac.compare_digest(u.encode("utf-8"), (ui.get("user") or "admin").encode("utf-8"))
+                    and hmac.compare_digest(p.encode("utf-8"), pw.encode("utf-8")))
         return False
 
     def _deny(self):
