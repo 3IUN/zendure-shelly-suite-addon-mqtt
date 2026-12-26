@@ -202,6 +202,7 @@ def on_mqtt_connect(client, userdata, flags, rc, *args):
         except Exception as e:
             log("MQTT subscribe: %s" % e)
         _ensure_getall_poll()
+        _ensure_ack_watchdog()
         # Beim Connect sofort den vollen Report anfordern (nicht erst nach 60 s)
         for dd in CONFIG.get("devices", []):
             try:
@@ -297,6 +298,7 @@ def on_mqtt_message(client, userdata, msg):
         if sub == "function/invoke/reply":
             if payload.get("messageId") == d.get("_lastMsgId"):
                 d["_lastAck"] = time.time()
+                _pending_ack(payload.get("messageId"), "invoke/reply")
                 log("%s: Befehl bestaetigt (messageId %s)" % (d["name"], payload.get("messageId")))
             return
         if sub == "properties/energy":
@@ -416,6 +418,42 @@ ACE_LOCK = threading.Lock()
 ACE_PENDING = {}
 ACE_WRITE_INTERVAL = 30
 
+# ---- QoS-1/Ack-Tracking: verlorene Steuer-Befehle erkennen und 1x wiederholen (Surfer #8) ----
+# PENDING[msgId] = {"d": name, "deviceId": str, "topic": str, "cmd": dict, "ts": float,
+#                    "puback": bool, "acked": bool, "tries": int, "log": str}
+PENDING = {}
+PENDING_LOCK = threading.Lock()
+PENDING_RETRY_SEC = 8.0   # ohne Geräte-Ack nach dieser Zeit: 1x Re-Send
+PENDING_MAX_TRIES = 2     # Original + 1 Wiederholung
+PENDING_MAX_AGE = 120.0   # aufräumen
+
+
+def _pending_register(d, topic, command, msgid):
+    with PENDING_LOCK:
+        PENDING[msgid] = {"d": d.get("name"), "deviceId": str(d.get("deviceId")),
+                          "topic": topic, "cmd": command, "ts": time.time(),
+                          "puback": False, "acked": False, "tries": 0, "ack_by": ""}
+
+
+def _pending_ack(messageId, by):
+    with PENDING_LOCK:
+        p = PENDING.get(messageId)
+        if p:
+            p["acked"] = True
+            p["ack_by"] = by
+
+
+def _pending_puback(messageId):
+    with PENDING_LOCK:
+        p = PENDING.get(messageId)
+        if p:
+            p["puback"] = True
+
+
+def _pending_settle(messageId):
+    with PENDING_LOCK:
+        PENDING.pop(messageId, None)
+
 
 def device_kind(d):
     k = str(d.get("kind") or "").strip().lower()
@@ -445,7 +483,14 @@ def _publish_cmd(d, topic_tail, command):
     d["_lastMsgId"] = MSG_SEQ[0]
     topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), topic_tail)
     try:
-        c.publish(topic, json.dumps(command))
+        # QoS 1: Broker bestaetigt per PUBACK -> Verluste werden erkannt (Surfer #8).
+        res = c.publish(topic, json.dumps(command), qos=1)
+        _pending_register(d, topic, command, command["messageId"])
+        try:
+            res.wait_for_publish(5.0)
+            _pending_puback(command["messageId"])
+        except Exception:
+            pass
     except Exception as e:
         return False, str(e)
     return True, topic
@@ -487,6 +532,53 @@ def _ensure_getall_poll():
         return
     _poll_thread = threading.Thread(target=_getall_poll, daemon=True, name="getall-poll")
     _poll_thread.start()
+
+
+def _ack_watchdog():
+    """QoS-1-Wächter: offene Steuer-Befehle ohne Geräte-Ack nach Timeout 1x wiederholen.
+    PUBACK (Broker) allein gilt nicht als Erfolg - erst wenn das Gerät antwortet. Nur
+    Steuer-Topics (properties/write, function/invoke), nicht getAll-Read."""
+    while True:
+        now = time.time()
+        to_resend = []
+        with PENDING_LOCK:
+            stale = [m for m, p in list(PENDING.items())
+                     if p["puback"] and not p["acked"] and now - p["ts"] > PENDING_RETRY_SEC
+                     and p["tries"] < PENDING_MAX_TRIES
+                     and any(t in p["topic"] for t in ("properties/write", "function/invoke"))]
+            for m in stale:
+                p = PENDING[m]
+                p["tries"] += 1
+                p["ts"] = now
+                to_resend.append((m, dict(p)))
+            # aufräumen abgelaufener Einträge
+            expired = [m for m, p in list(PENDING.items()) if now - p["ts"] > PENDING_MAX_AGE]
+            for m in expired:
+                PENDING.pop(m, None)
+        # Re-Send außerhalb des Locks
+        for m, p in to_resend:
+            with LOCK:
+                c = MQTT_CLIENT
+                connected = MQTT_CONNECTED
+            if c is None or not connected:
+                continue
+            try:
+                c.publish(p["topic"], json.dumps(p["cmd"]), qos=1)
+                log("%s: Befehl ohne Bestätigung 1x wiederholt (messageId %s)" % (p["d"], m))
+            except Exception as e:
+                log("%s: Re-Send fehlgeschlagen: %s" % (p["d"], e))
+        time.sleep(2.0)
+
+
+_ack_thread = None
+
+
+def _ensure_ack_watchdog():
+    global _ack_thread
+    if _ack_thread is not None and _ack_thread.is_alive():
+        return
+    _ack_thread = threading.Thread(target=_ack_watchdog, daemon=True, name="ack-watchdog")
+    _ack_thread.start()
 
 
 def _limits_props(watts):
@@ -703,6 +795,30 @@ def _power_watts(d, props):
     return out if out else -inp
 
 
+def _publish_write_wait_ack(d, tail_cmd):
+    """Steuer-Write senden und kurz den Geräte-Ack abwarten. Returns (ok, info).
+    QoS 1 garantiert nur Broker-PUBACK; erst der Geräte-Ack (messageId) gilt als
+    Zustellung. Fehlt er (Timeout), melden wir das - Re-Send läuft im Wächter (Surfer #8)."""
+    ok, info = _publish_cmd(d, tail_cmd[0], tail_cmd[1])
+    if not ok:
+        return False, info
+    msgid = tail_cmd[1].get("messageId")
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        with PENDING_LOCK:
+            p = PENDING.get(msgid)
+            acked = bool(p and p["acked"])
+        if acked:
+            return True, "Befehl bestätigt (messageId %s)" % msgid
+        time.sleep(0.1)
+    with PENDING_LOCK:
+        p = PENDING.get(msgid)
+        puback = bool(p and p["puback"])
+    if puback:
+        return True, "gesendet, kein Geräte-Ack (Wiederholung läuft)"
+    return False, "MQTT-Publish bestätigt, aber kein Geräte-Ack"
+
+
 def mqtt_publish_write(d, props):
     """zenSDK-Write ({acMode/outputLimit/inputLimit/...}) -> geraetespezifischer MQTT-Befehl."""
     if any(k in props for k in ("acMode", "outputLimit", "inputLimit")):
@@ -718,10 +834,11 @@ def mqtt_publish_write(d, props):
                 p["acMode"] = 2 if w > 0 else 1
                 p["outputLimit"] = max(0, w)
                 p["inputLimit"] = max(0, -w)
-            return _publish_cmd(d, "properties/write", {"properties": p})
-        return mqtt_send_power(d, _power_watts(d, props))
+            return _publish_write_wait_ack(d, ("properties/write", {"properties": p}))
+        w = _power_watts(d, props)
+        return mqtt_send_power(d, w)
     # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
-    res = _publish_cmd(d, "properties/write", {"properties": props})
+    res = _publish_write_wait_ack(d, ("properties/write", {"properties": props}))
     # Hyper: HEMS hat eigene SoC-Kopien -> 2 s nach minSoc/socSet-Write fetchHems nachschieben
     if device_kind(d) == "hyper" and any(k in props for k in ("minSoc", "socSet")):
         threading.Timer(2.0, lambda dd=d: _publish_cmd(dd, "function/invoke",

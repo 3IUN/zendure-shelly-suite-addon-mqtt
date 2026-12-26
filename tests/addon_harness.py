@@ -45,15 +45,31 @@ class PubRec:
         self.payload = payload
 
 
+class _PubResult:
+    def __init__(self, fake):
+        self.fake = fake
+    def wait_for_publish(self, timeout=5.0):
+        return None  # simulierte PUBACK sofort
+
+
 class FakeMqtt:
     def __init__(self):
         self.publishes = []
         self._seq = 0
 
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, qos=0):
         self._seq += 1
         self.publishes.append(PubRec(topic, payload))
-        return self  # Mock: Erfolg
+        # Pending-Registrierung nachziehen, damit Ack-Wait/Re-Send im Test funktionieren
+        try:
+            body = json.loads(payload)
+            mid = body.get("messageId")
+            if mid:
+                import addon as _m2
+                _m2._pending_puback(mid)
+        except Exception:
+            pass
+        return _PubResult(self)  # Mock: Erfolg
 
 
 def device(name, prodkey, deviceId="D", **kw):
