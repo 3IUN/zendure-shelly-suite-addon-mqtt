@@ -798,10 +798,16 @@ class FacadeHandler(BaseHTTPRequestHandler):
             ok, info = mqtt_publish_write(d, props)
             STATS["writes"] += 1 if ok else 0
             log("WRITE %s %s -> %s" % (d["name"], json.dumps(props, ensure_ascii=False), info))
-            # Immer 200: ein HTTP-Fehler (z.B. 502) wuerde der Controller als Grund nehmen,
-            # das Geraet als nicht erreichbar einzustufen - obwohl es MQTT-seitig nur
-            # gerade nicht zustellen konnte. Der Schreib-Erfolg steht im Body (success/queued),
-            # damit bleibt die Meldung fuer den Controller erhalten.
+            # Write-Fehler als 502 melden, damit ein fehlgeschlagener Befehl sichtbar wird
+            # und nicht still verloren geht (Surfer #8: Erreichbarkeit haengt am Report-GET,
+            # ein Schreib-502 stuft das Geraet NICHT als offline ein - die fruehere Sorge
+            # war unbegruendet). Erfolg/queued wird als 200 mit info gemeldet.
+            # Write-Ergebnis: 200 bei Erfolg bzw. „queued until“ (ACE-Rate-Limit, nur Verzoegerung),
+            # 502 bei echtem Fehler (Befehl nicht zustellbar) - damit keine Fehler still verloren
+            # gehen (Surfer #8: Erreichbarkeit haengt am Report-GET, ein Schreib-502 stuft das
+            # Geraet NICHT als offline ein).
+            if not ok and not info.startswith("queued until"):
+                return self._send(502, {"success": False, "error": info})
             return self._send(200, {"success": ok, "info": info})
         return self._send(404, {"error": "not found"})
 

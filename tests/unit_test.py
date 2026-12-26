@@ -125,6 +125,29 @@ try:
         m.mqtt_publish_write = orig_write
     check("ACE rate limit -> 200 + success:false (nie 429/5xx)", request.status == 200, request.status)
 
+    # Echter Write-Fehler -> 502 (wird nicht mehr als 200 verschluckt, Surfer #8)
+    class FakeFailReq:
+        path = "z/properties/write"
+        headers = {"Content-Length": "28"}
+        rfile = io.BytesIO(b'{"properties":{"acMode":1}}')
+        status = None
+        def send_response(self, code):
+            self.status = code
+        def send_header(self, *_):
+            pass
+        def end_headers(self):
+            pass
+    req_fail = FakeFailReq()
+    req_fail._send = lambda code, _: setattr(req_fail, "status", code)
+    m.CONFIG["devices"] = [dict(ace, name="z", dryRun=False)]
+    orig_write2 = m.mqtt_publish_write
+    m.mqtt_publish_write = lambda *_: (False, "MQTT nicht verbunden")
+    try:
+        m.FacadeHandler.do_POST(req_fail)
+        check("Write-Fehler -> 502 (nicht mehr 200)", req_fail.status == 502, req_fail.status)
+    finally:
+        m.mqtt_publish_write = orig_write2
+
     class FakeUIRequest:
         path = "api/finish"
         headers = {"Content-Length": "2"}
