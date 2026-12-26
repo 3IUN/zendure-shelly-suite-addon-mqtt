@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.11"
+APP_VERSION = "0.2.0-alpha.12"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -151,6 +151,31 @@ def device_by_topic(prod, dev):
         if d.get("prodkey") == prod and d.get("deviceId") == dev:
             return d
     return None
+
+
+BATTERYLESS_AFTER = 130.0   # s ohne electricLevel (>= 2 getAll-Zyklen) bis "kein Akku" angenommen wird
+
+
+def is_batteryless(d, st):
+    """Geraet ohne Akku (reiner Wechselrichter)? Solche Geraete melden kein electricLevel/socLimit
+    und duerfen deshalb nicht am strengen Report-Check scheitern (-> sonst dauerhaft 'offline').
+    Prioritaet: Config 'battery' (true/false) > kind inverter/wr > packNum == 0 > automatisch:
+    nach BATTERYLESS_AFTER s Meldungen ohne je ein electricLevel."""
+    b = d.get("battery")
+    if b is True:
+        return False
+    if b is False or str(d.get("kind") or "").strip().lower() in ("inverter", "wr"):
+        return True
+    props = st.get("props") or {}
+    try:
+        if props.get("packNum") is not None and int(props.get("packNum")) == 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if st.get("level_seen") or props.get("electricLevel") is not None:
+        return False
+    ft = st.get("first_ts")
+    return bool(ft) and (time.time() - ft) >= BATTERYLESS_AFTER
 
 
 def state_for(name):
@@ -372,6 +397,9 @@ def on_mqtt_message(client, userdata, msg):
             if payload.get("sn"):
                 st["sn"] = payload["sn"]
             st["ts"] = time.time()
+            st.setdefault("first_ts", st["ts"])
+            if st["props"].get("electricLevel") is not None:
+                st["level_seen"] = True
             STATS["reports"] += 1
         if isinstance(props, dict):
             _pending_echo(d, props)
@@ -966,6 +994,7 @@ class FacadeHandler(BaseHTTPRequestHandler):
             with STATE_LOCK:      # Schnappschuss: MQTT-Thread aendert den State parallel
                 _s = state_for(name)
                 st = {"sn": _s["sn"], "props": dict(_s["props"]),
+                      "first_ts": _s.get("first_ts"), "level_seen": _s.get("level_seen"),
                       "packData": ([dict(x) for x in _s["packData"] if isinstance(x, dict)]
                                    if isinstance(_s.get("packData"), list) else None)}
             p = st["props"]
@@ -979,6 +1008,13 @@ class FacadeHandler(BaseHTTPRequestHandler):
             # sind bewusst NICHT Pflicht: sie kommen nur aus properties/energy und koennen bei
             # manchen Geraeten/Firmware (z.B. Hyper 3.1.3) dauerhaft fehlen.
             required = ("electricLevel", "acMode", "socLimit")
+            if p and is_batteryless(d, st):
+                # Geraet ohne Akku: Surfers Controller erwartet trotzdem electricLevel/socLimit/acMode.
+                # 100 % + socLimit 1 (voll) = nie laden, Entladen/Einspeisung bleibt moeglich.
+                for k, v in (("electricLevel", 100), ("socLimit", 1), ("acMode", 2)):
+                    if p.get(k) is None:
+                        p[k] = v
+                required = ()
             if not st["sn"] or not p or any(p.get(k) is None for k in required):
                 missing = [k for k in required if p.get(k) is None]
                 if not p:

@@ -153,6 +153,15 @@ Hyper: `autoModel != 0` im Report → automatisch `autoModel: 0` (bei dryRun nur
 Die vom Add-on an den Controller übergebenen Limits (`maxOutput`/`maxInputPower`) kommen aus der
 Modell-Tabelle (z. B. SF800Pro2 800/1000, Hyper 1200/1200, Hub 1200/0).
 
+### Geräte ohne Akku (reine Wechselrichter)
+
+Geräte ohne Akku melden kein `electricLevel`/`socLimit`, Surfers Controller verlangt beides aber. Die Bridge
+ergänzt dann im Report `electricLevel: 100`, `socLimit: 1` (voll → es wird nie geladen) und `acMode: 2`,
+damit das Gerät erreichbar bleibt und einspeisen kann. Erkannt wird das
+
+- automatisch, wenn ein Gerät länger als ca. 2 Minuten nie ein `electricLevel` gemeldet hat, oder `packNum: 0` meldet,
+- oder explizit je Gerät in `addon_config.json`: `"battery": false` (bzw. `"kind": "inverter"`); `"battery": true` erzwingt die strenge Prüfung.
+
 ## MQTT-Topics
 
 ```

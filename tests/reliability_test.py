@@ -134,5 +134,36 @@ check("Report 200", code == 200, got)
 check("Report-Properties sind eine Kopie", obj["properties"] is not m.STATE["sf"]["props"]
       and obj["packData"][0] is not m.STATE["sf"]["packData"][0])
 
+# ---- 9. Geraete ohne Akku (reine Wechselrichter) duerfen nicht "offline" sein ----
+def report(d, props, **st_extra):
+    fresh([d])
+    st = {"sn": "S", "props": dict(props), "packData": [], "ts": 1}
+    st.update(st_extra); m.STATE[d["name"]] = st
+    got = []
+    h = m.FacadeHandler.__new__(m.FacadeHandler); h.path = "/%s/properties/report" % d["name"]
+    h._send = lambda code, obj: got.append((code, obj))
+    m.FacadeHandler.do_GET(h)
+    return got[0]
+inv = {"outputHomePower": 300, "solarInputPower": 350}
+code, _ = report(D(), inv, first_ts=time.time())
+check("frisches Geraet ohne electricLevel: noch 503 (Erkennung laeuft)", code == 503, code)
+code, obj = report(D(), inv, first_ts=time.time() - 200)
+check("ohne electricLevel seit >130 s: 200 mit electricLevel 100 / socLimit 1 / acMode 2",
+      code == 200 and obj["properties"]["electricLevel"] == 100 and obj["properties"]["socLimit"] == 1
+      and obj["properties"]["acMode"] == 2 and obj["properties"]["outputHomePower"] == 300, (code, obj))
+code, obj = report(D(battery=False), inv)
+check("battery=false in der Config: sofort 200", code == 200 and obj["properties"]["electricLevel"] == 100, (code, obj))
+code, obj = report(D(kind="inverter"), inv)
+check("kind=inverter: sofort 200", code == 200, code)
+code, obj = report(D(), dict(inv, packNum=0))
+check("packNum=0 im Report: sofort 200", code == 200, code)
+code, _ = report(D(battery=True), inv, first_ts=time.time() - 999)
+check("battery=true erzwingt strengen Check (503)", code == 503, code)
+code, _ = report(D(), {"electricLevel": 40, "acMode": 2}, first_ts=time.time() - 999, level_seen=True)
+check("Akku-Geraet mit electricLevel aber ohne socLimit bleibt streng (503)", code == 503, code)
+code, obj = report(D(), {"electricLevel": 40, "acMode": 1, "socLimit": 0}, first_ts=time.time() - 999, level_seen=True)
+check("Akku-Geraet unveraendert: echte Werte, nichts ueberschrieben", code == 200 and obj["properties"]["electricLevel"] == 40
+      and obj["properties"]["socLimit"] == 0 and obj["properties"]["acMode"] == 1, (code, obj))
+
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)
