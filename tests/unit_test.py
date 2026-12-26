@@ -339,15 +339,28 @@ finally:
     m.CONFIG["devices"] = _orig_devs2
     m.STATE.clear()
 
-# ---------- packData: auch als eigene/nur-packData-Meldung durchreichen ----------
+# ---------- packData: eigene Ebene (nicht in props), partielle Updates werden gemerged ----------
 _orig_devs = m.CONFIG.get("devices", [])
 m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D", "dryRun": True}]
 m.STATE.clear()
 _pd_msg = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
-    payload=json.dumps({"packData": [{"sn": "P1", "minVol": 2900}]}).encode())
+    payload=json.dumps({"packData": [{"sn": "P1", "minVol": 2900, "maxVol": 3400}]}).encode())
 try:
     m.on_mqtt_message(None, None, _pd_msg)
-    check("packData eigene Meldung uebernommen", "packData" in m.state_for("h")["props"])
+    st = m.state_for("h")
+    check("packData auf eigener Ebene (nicht in props)", "packData" not in st["props"]
+          and isinstance(st.get("packData"), list) and len(st["packData"]) == 1, (st["props"].keys(), st.get("packData")))
+    # partielle Meldung für P1 (nur minVol): merge, maxVol von P1 bleibt erhalten
+    _pd2 = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
+        payload=json.dumps({"packData": [{"sn": "P1", "minVol": 2950}]}).encode())
+    m.on_mqtt_message(None, None, _pd2)
+    p1 = next(p for p in st["packData"] if p.get("sn") == "P1")
+    check("packData partielle Meldung wird gemerged", p1.get("minVol") == 2950 and p1.get("maxVol") == 3400, p1)
+    # zweites Pack kommt hinzu, erstes bleibt
+    _pd3 = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
+        payload=json.dumps({"packData": [{"sn": "P2", "minVol": 3000}]}).encode())
+    m.on_mqtt_message(None, None, _pd3)
+    check("packData mehrere Packs", sorted(p.get("sn") for p in st["packData"]) == ["P1", "P2"], st["packData"])
 finally:
     m.CONFIG["devices"] = _orig_devs
 

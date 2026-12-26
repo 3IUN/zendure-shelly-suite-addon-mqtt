@@ -54,7 +54,7 @@ LOGS = []
 LOG_MAX = 600
 LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "addon.log")
 LOG_FILE_MAX = 1024 * 1024  # 1 MB, danach Rotation addon.log -> addon.log.1
-STATE = {}            # name -> {"sn": str, "props": dict, "ts": float}
+STATE = {}            # name -> {"sn": str, "props": dict, "packData": list, "ts": float}
 STATS = {"writes": 0, "dryrun_writes": 0, "reports": 0}
 
 try:
@@ -142,7 +142,7 @@ def device_by_topic(prod, dev):
 
 
 def state_for(name):
-    return STATE.setdefault(name, {"sn": "", "props": {}, "ts": 0.0})
+    return STATE.setdefault(name, {"sn": "", "props": {}, "packData": [], "ts": 0.0})
 
 
 # --------------------------------------------------------------------------- #
@@ -317,14 +317,28 @@ def on_mqtt_message(client, userdata, msg):
         if isinstance(props, dict):
             st["props"].update(props)
         # packData (Zellspannung/Temperatur je Pack) separat übernehmen – egal ob in
-        # `properties` oder als eigene Meldung (nur packData) → Watchdog-Zellschutz
+        # `properties` oder als eigene Meldung (nur packData) → Watchdog-Zellschutz.
+        # partielle Updates werden je pack-sn gemerged (nur betroffene Einträge
+        # aktualisieren), damit minVol/maxTemp anderer Packs erhalten bleiben.
         pd = None
         if isinstance(props, dict) and isinstance(props.get("packData"), list):
             pd = props["packData"]
+            # packData gehört nicht in properties – eigenes Feld auf gleicher Ebene
+            st["props"].pop("packData", None)
         elif isinstance(payload.get("packData"), list):
             pd = payload["packData"]
         if pd is not None:
-            st["props"]["packData"] = pd
+            merged = st.get("packData") if isinstance(st.get("packData"), list) else []
+            by_sn = {p.get("sn"): p for p in merged if isinstance(p, dict) and p.get("sn")}
+            for p in pd:
+                if not isinstance(p, dict) or not p.get("sn"):
+                    continue
+                sn = p["sn"]
+                if sn in by_sn:
+                    by_sn[sn].update(p)
+                else:
+                    by_sn[sn] = dict(p)
+            st["packData"] = list(by_sn.values())
         if payload.get("sn"):
             st["sn"] = payload["sn"]
         st["ts"] = time.time()
@@ -772,7 +786,13 @@ class FacadeHandler(BaseHTTPRequestHandler):
                 if not p:
                     return self._send(503, {"error": "no report yet"})
                 return self._send(503, {"error": "report unvollstaendig", "missing": missing, "sn": bool(st["sn"])})
-            return self._send(200, {"sn": st["sn"], "properties": p})
+            # packData auf gleicher Ebene wie properties liefern (wie das echte Gerät) –
+            # nicht in properties verschachtelt, sonst erkennt zendash/der Controller es nicht
+            # und der Watchdog-Zellschutz bleibt blind (Surfer #8).
+            resp = {"sn": st["sn"], "properties": p}
+            if st.get("packData") is not None:
+                resp["packData"] = st["packData"]
+            return self._send(200, resp)
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):

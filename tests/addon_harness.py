@@ -95,7 +95,7 @@ def last_args(fake):
 # --------------------------------------------------------------------------- #
 def seed_state(name, **props):
     m.state_for(name)["props"].update(props)
-    m.state_for(name)["props"]["packData"] = [{"sn": "P1", "minVol": 3000}]
+    m.state_for(name)["packData"] = [{"sn": "P1", "minVol": 3000}]
     m.state_for(name)["sn"] = "SER-%s" % name
 
 
@@ -196,12 +196,14 @@ try:
 finally:
     m.STATE.clear()
 
-# --- 9) packData wird durchgereicht ---
+# --- 9) packData wird durchgereicht (eigene Ebene, nicht in props) ---
 reset([device("s", "nVyeqM")])
 msg = types.SimpleNamespace(topic="/nVyeqM/D/properties/report",
                             payload=json.dumps({"packData": [{"sn": "P1", "minVol": 3100}]}).encode())
 m.on_mqtt_message(None, None, msg)
-check("packData eigene Meldung -> durchgereicht", "packData" in m.state_for("s")["props"])
+stp = m.state_for("s")
+check("packData eigene Meldung -> eigene Ebene", "packData" not in stp["props"]
+      and isinstance(stp.get("packData"), list) and len(stp["packData"]) == 1, stp.get("packData"))
 
 print("\n== Ergebnis: %d ok, %d fail ==" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
