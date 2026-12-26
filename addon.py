@@ -52,6 +52,8 @@ DEFAULT_CONFIG = {
 CONFIG = {}
 LOGS = []
 LOG_MAX = 600
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "addon.log")
+LOG_FILE_MAX = 1024 * 1024  # 1 MB, danach Rotation addon.log -> addon.log.1
 STATE = {}            # name -> {"sn": str, "props": dict, "ts": float}
 STATS = {"writes": 0, "dryrun_writes": 0, "reports": 0}
 
@@ -85,6 +87,14 @@ def log(msg):
         del LOGS[: len(LOGS) - LOG_MAX]
     try:
         print(line, flush=True)
+    except Exception:
+        pass
+    # Feste Logdatei fuer spaetere Auswertung (mit Rotation)
+    try:
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > LOG_FILE_MAX:
+            os.replace(LOG_FILE, LOG_FILE + ".1")
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg) + "\n")
     except Exception:
         pass
 
@@ -286,16 +296,24 @@ def on_mqtt_message(client, userdata, msg):
             return
 
         props = payload.get("properties")
-        if not isinstance(props, dict):
-            return
         st = state_for(d["name"])
-        st["props"].update(props)
+        if isinstance(props, dict):
+            st["props"].update(props)
+        # packData (Zellspannung/Temperatur je Pack) separat übernehmen – egal ob in
+        # `properties` oder als eigene Meldung (nur packData) → Watchdog-Zellschutz
+        pd = None
+        if isinstance(props, dict) and isinstance(props.get("packData"), list):
+            pd = props["packData"]
+        elif isinstance(payload.get("packData"), list):
+            pd = payload["packData"]
+        if pd is not None:
+            st["props"]["packData"] = pd
         if payload.get("sn"):
             st["sn"] = payload["sn"]
         st["ts"] = time.time()
         STATS["reports"] += 1
         # Hyper: autoModel != 0 (Geraeteautomatik/Meter) ueberstimmt die Grenzen -> auf 0 setzen
-        if device_kind(d) == "hyper" and props.get("autoModel", 0):
+        if device_kind(d) == "hyper" and isinstance(props, dict) and props.get("autoModel", 0):
             now = time.time()
             if now - float(d.get("_autoModelAt", 0)) > 60:
                 d["_autoModelAt"] = now
@@ -683,9 +701,16 @@ class FacadeHandler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "unknown device", "name": name})
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
             st = state_for(name)
-            if not st["props"]:
-                return self._send(503, {"error": "no report yet"})
-            return self._send(200, {"sn": st["sn"] or d.get("sn", ""), "properties": st["props"]})
+            p = st["props"]
+            # Erst antworten, wenn die Pflichtwerte einmal da waren (sonst baut der
+            # Controller aus unvollständigen Daten falsche Werte / 0 W).
+            required = ("electricLevel", "acMode", "socLimit", "outputHomePower", "gridInputPower")
+            if not st["sn"] or not p or any(p.get(k) is None for k in required):
+                missing = [k for k in required if p.get(k) is None]
+                if not p:
+                    return self._send(503, {"error": "no report yet"})
+                return self._send(503, {"error": "report unvollstaendig", "missing": missing, "sn": bool(st["sn"])})
+            return self._send(200, {"sn": st["sn"], "properties": p})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):

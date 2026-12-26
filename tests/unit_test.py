@@ -266,5 +266,36 @@ finally:
     m.urlopen = _orig_url
     shutil.rmtree(_upd_tmp, ignore_errors=True)
 
+# ---------- packData: auch als eigene/nur-packData-Meldung durchreichen ----------
+_orig_devs = m.CONFIG.get("devices", [])
+m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D", "dryRun": True}]
+m.STATE.clear()
+_pd_msg = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
+    payload=json.dumps({"packData": [{"sn": "P1", "minVol": 2900}]}).encode())
+try:
+    m.on_mqtt_message(None, None, _pd_msg)
+    check("packData eigene Meldung uebernommen", "packData" in m.state_for("h")["props"])
+finally:
+    m.CONFIG["devices"] = _orig_devs
+
+# ---------- 503 bis Pflichtfelder da (sn/electricLevel/acMode/socLimit/...) ----------
+class _H(m.FacadeHandler):
+    def __init__(self):
+        pass  # zum Test ohne echten Socket
+m.STATE.clear()
+m.STATE["h"] = {"sn": "S", "props": {"electricLevel": 50}, "ts": 1.0}  # nur soc -> unvollstaendig
+m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D"}]
+_rcalls = []
+h2 = _H()
+h2.path = "/h/properties/report"
+h2._send = lambda code, obj: _rcalls.append((code, obj))
+try:
+    m.FacadeHandler.do_GET(h2)
+    check("Report unvollstaendig -> 503", _rcalls and _rcalls[0][0] == 503, _rcalls)
+    check("Report nennt fehlende Pflichtfelder", _rcalls and "missing" in _rcalls[0][1], _rcalls[0][1] if _rcalls else None)
+finally:
+    m.STATE.clear()
+    m.CONFIG["devices"] = []
+
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)
