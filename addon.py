@@ -702,9 +702,12 @@ class FacadeHandler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
             st = state_for(name)
             p = st["props"]
-            # Erst antworten, wenn die Pflichtwerte einmal da waren (sonst baut der
-            # Controller aus unvollständigen Daten falsche Werte / 0 W).
-            required = ("electricLevel", "acMode", "socLimit", "outputHomePower", "gridInputPower")
+            # Erst antworten, wenn die Kernpflichtwerte einmal da waren (sonst baut der
+            # Controller aus unvollständigen Daten falsche Werte). outputHomePower/gridInputPower
+            # sind bewusst NICHT Pflicht: sie kommen nur aus properties/energy-Meldungen und
+            # können bei manchen Geräten/Firmware (z.B. Hyper 3.1.3) dauerhaft fehlen -> sonst
+            # bliebe das Gerät für den Controller unsichtbar (Regression).
+            required = ("electricLevel", "acMode", "socLimit")
             if not st["sn"] or not p or any(p.get(k) is None for k in required):
                 missing = [k for k in required if p.get(k) is None]
                 if not p:
