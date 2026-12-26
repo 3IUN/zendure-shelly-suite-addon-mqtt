@@ -747,18 +747,22 @@ class FacadeHandler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
             st = state_for(name)
             p = st["props"]
-            # Immer 200 liefern, damit der Controller das Geraet als erreichbar sieht.
-            # Zahlen (electricLevel/acMode/socLimit) werden nur als VORSCHLAG gewertet:
-            # sind sie noch nie angekommen, fehlt dem Controller die Ist-Leistung nicht ->
-            # er kann aus den vorhandenen Werten regeln.
-            # Der Weg ueber HTTP 503/502 ist hier bewusst raus: Surfers Controller wertet
-            # einen 503 als "Geraet nicht erreichbar" und blendet es komplett aus, auch wenn
-            # der Broker die Daten liefert (Regression, Issues #6/#9).
-            # Stattdessen: `complete`-Flag + Zeitstempel, damit sichtbar bleibt, ob die
-            # Ist-Werte aktuell/vollstaendig sind - ohne das Geraet als offline zu markieren.
-            missing = [k for k in ("electricLevel", "acMode", "socLimit") if p.get(k) is None]
-            return self._send(200, {"sn": st["sn"], "properties": p, "complete": not missing,
-                                    "missing": missing, "ts": int(st["ts"]) if st["ts"] else 0})
+            # Strenger Report-Check: Erst 200, wenn Seriennummer und die Kernpflichtwerte
+            # (electricLevel/acMode/socLimit) einmal angekommen sind. Das ist die Schnittstelle,
+            # die Surfers Controller erwartet - er baut aus unvollstaendigen Werten sonst falsche
+            # Ist-Daten und kann Lade/Entlade-Richtung nicht zuordnen.
+            # Damit das Gerät trotzdem nicht dauerhaft unsichtbar bleibt, holt die Bridge den
+            # vollen Report aktiv per `properties/read` mit getAll (beim Connect + alle 60 s) -
+            # die Kernfelder kommen also zwingend an (wie zendure_ha). outputHomePower/gridInputPower
+            # sind bewusst NICHT Pflicht: sie kommen nur aus properties/energy und koennen bei
+            # manchen Geraeten/Firmware (z.B. Hyper 3.1.3) dauerhaft fehlen.
+            required = ("electricLevel", "acMode", "socLimit")
+            if not st["sn"] or not p or any(p.get(k) is None for k in required):
+                missing = [k for k in required if p.get(k) is None]
+                if not p:
+                    return self._send(503, {"error": "no report yet"})
+                return self._send(503, {"error": "report unvollstaendig", "missing": missing, "sn": bool(st["sn"])})
+            return self._send(200, {"sn": st["sn"], "properties": p})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):

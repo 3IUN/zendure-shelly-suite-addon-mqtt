@@ -305,9 +305,9 @@ h2.path = "/h/properties/report"
 h2._send = lambda code, obj: _rcalls.append((code, obj))
 try:
     m.FacadeHandler.do_GET(h2)
-    check("Report unvollstaendig -> 200 (nie 503)", _rcalls and _rcalls[0][0] == 200, _rcalls)
-    check("complete:false + missing-Felder", _rcalls and _rcalls[0][1].get("complete") is False
-          and _rcalls[0][1].get("missing") == ["acMode", "socLimit"], _rcalls[0][1] if _rcalls else None)
+    check("Report unvollstaendig -> 503", _rcalls and _rcalls[0][0] == 503, _rcalls)
+    check("Report nennt fehlende Pflichtfelder", _rcalls and "missing" in _rcalls[0][1]
+          and _rcalls[0][1]["missing"] == ["acMode", "socLimit"], _rcalls[0][1] if _rcalls else None)
 finally:
     m.STATE.clear()
     m.CONFIG["devices"] = []
