@@ -877,17 +877,32 @@ def sys_checks():
 
 
 def latest_release_tag(repo, api="https://api.github.com/repos/%s/releases/latest"):
-    """Neuestes veroeffentlichtes Release-Tag (uber die GitHub-API).
+    """Neuestes veroeffentlichtes Release-Tag (ueber die GitHub-API).
     main ist nicht zwingend getestet - wir holen grundsaetzlich nur aus Releases
-    (wie Surfer es fordert), nie von main."""
-    try:
-        req = Request(api % repo, headers={"Accept": "application/vnd.github+json",
-                                           "User-Agent": "zendure-addon"})
+    (wie Surfer es fordert), nie von main.
+    /releases/latest liefert NUR das neueste *stabile* Release; da dieses Projekt
+    (bislang) als alpha/prerelease laeuft, falen wir auf die volle Liste zurueck
+    und nehmen das neueste nicht-Draft-Release (auch prerelease)."""
+    def _get(url):
+        req = Request(url, headers={"Accept": "application/vnd.github+json",
+                                    "User-Agent": "zendure-addon"})
         with urlopen(req, timeout=20) as r:
-            return json.load(r).get("tag_name")
+            return json.load(r)
+    try:
+        data = _get(api % repo)
+        if data.get("tag_name"):
+            return data["tag_name"]
     except Exception as e:
-        log("latest_release_tag(%s): %s" % (repo, e))
-        return None
+        log("latest_release_tag(%s) latest: %s" % (repo, e))
+    try:
+        data = _get("https://api.github.com/repos/%s/releases?per_page=10" % repo)
+        if isinstance(data, list):
+            for r in data:
+                if not r.get("draft") and r.get("tag_name"):
+                    return r["tag_name"]
+    except Exception as e:
+        log("latest_release_tag(%s) list: %s" % (repo, e))
+    return None
 
 
 def suite_fetch():

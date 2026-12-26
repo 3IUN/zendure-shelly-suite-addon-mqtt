@@ -284,6 +284,19 @@ finally:
     m.latest_release_tag = _orig_tag
     shutil.rmtree(_upd_tmp, ignore_errors=True)
 
+# ---------- latest_release_tag: stable-latest leer, Fallback auf Prerelease-Liste ----------
+_orig_url_lr = m.urlopen
+_lr_resp = iter([
+    _FakeResp(b'{}'),  # /releases/latest -> kein stable release (nur prereleases)
+    _FakeResp(b'[{"draft":false,"tag_name":"v0.2.0-alpha.6"},{"draft":false,"tag_name":"v0.2.0-alpha.5"}]'),
+])
+m.urlopen = lambda url, timeout=0: next(_lr_resp)
+try:
+    tag = m.latest_release_tag("3IUN/zendure-shelly-suite-addon-mqtt")
+    check("latest_release_tag Fallback auf Prerelease-Liste", tag == "v0.2.0-alpha.6", tag)
+finally:
+    m.urlopen = _orig_url_lr
+
 # ---------- packData: auch als eigene/nur-packData-Meldung durchreichen ----------
 _orig_devs = m.CONFIG.get("devices", [])
 m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D", "dryRun": True}]
