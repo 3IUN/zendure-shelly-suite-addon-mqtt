@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.13"
+APP_VERSION = "0.2.0-alpha.14"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -144,6 +144,18 @@ def find_device(name):
         if d.get("name") == name:
             return d
     return None
+
+
+def effective_sn(d, st_sn, props=None):
+    """Seriennummer fuer den Report: vom Geraet gemeldet, sonst aus der Konfiguration, sonst aus dem Report-Inhalt,
+    zuletzt die deviceId aus dem Topic. Manche Geraete/Firmware (z. B. Hyper) melden `sn` nie selbst; Surfers Controller
+    braucht nur eine stabile, nicht leere Kennung (er schickt sie beim Schreiben zurueck, die Bridge ordnet nach Geraetename zu)."""
+    if st_sn:
+        return str(st_sn)
+    for v in ((d or {}).get("sn"), (props or {}).get("snNumber"), (props or {}).get("sn"), (d or {}).get("deviceId")):
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
 
 
 def device_by_topic(prod, dev):
@@ -1018,6 +1030,7 @@ class FacadeHandler(BaseHTTPRequestHandler):
                       "packData": ([dict(x) for x in _s["packData"] if isinstance(x, dict)]
                                    if isinstance(_s.get("packData"), list) else None)}
             p = st["props"]
+            st["sn"] = effective_sn(d, st["sn"], p)
             # Strenger Report-Check: Erst 200, wenn Seriennummer und die Kernpflichtwerte
             # (electricLevel/acMode/socLimit) einmal angekommen sind. Das ist die Schnittstelle,
             # die Surfers Controller erwartet - er baut aus unvollstaendigen Werten sonst falsche

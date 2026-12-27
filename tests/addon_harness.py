@@ -257,5 +257,18 @@ c, _ = report_for("w")
 check("Stale: batterieloses Geraet, Meldung vor 20 s -> 200 (nicht offline)", c == 200, c)
 m.STATE.clear()
 
+# --- 11) Seriennummer-Fallback (Hyper meldet sn nie selbst) ---
+reset([dict(device("hy", "gDa3tb"), kind="hyper")])
+m.state_for("hy")["props"].update({"electricLevel": 50, "acMode": 1, "socLimit": 0}); m.state_for("hy")["ts"] = _t.time()
+c, ob = report_for("hy")
+check("SN fehlt im Report, Konfig ohne sn: Fallback deviceId -> 200", c == 200 and ob.get("sn") == "D", (c, ob))
+m.CONFIG["devices"][0]["sn"] = "HYPERSN123"
+c, ob = report_for("hy")
+check("SN aus der Konfiguration -> 200 mit dieser SN", c == 200 and ob.get("sn") == "HYPERSN123", (c, ob))
+m.state_for("hy")["sn"] = "VOMGERAET"
+c, ob = report_for("hy")
+check("Vom Geraet gemeldete SN hat Vorrang", c == 200 and ob.get("sn") == "VOMGERAET", (c, ob))
+m.STATE.clear()
+
 print("\n== Ergebnis: %d ok, %d fail ==" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

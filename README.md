@@ -171,6 +171,12 @@ das Gerät dann als nicht erreichbar, bis es wieder meldet. Standard: `300` (Sek
 Einstellung als Eintrag `"stale_after_s"` auf oberster Ebene in `addon_config.json`. Der Zustand steht auch in `/api/status`
 (`stale`) und im Log.
 
+### Seriennummer
+
+Meldet ein Gerät keine Seriennummer (`sn`) in seinen MQTT-Nachrichten (z. B. manche Hyper-Firmware), nimmt die Bridge für den Report
+ersatzweise `sn` aus `addon_config.json`, dann `snNumber`/`sn` aus dem Report-Inhalt und zuletzt die `deviceId` aus dem Topic.
+Surfers Controller braucht nur eine stabile, nicht leere Kennung; ohne sie antwortete `properties/report` zuvor dauerhaft mit 503.
+
 ## MQTT-Topics
 
 ```
