@@ -270,5 +270,23 @@ c, ob = report_for("hy")
 check("Vom Geraet gemeldete SN hat Vorrang", c == 200 and ob.get("sn") == "VOMGERAET", (c, ob))
 m.STATE.clear()
 
+# --- 12) AIO 2400: acMode/socLimit fehlen im Geraet -> Bridge ergaenzt (Hamsterberg #9) ---
+reset([dict(device("aio", "yWF7hV", "T0f700fN"), kind="aio")])
+m.state_for("aio")["props"].update({"electricLevel": 77, "minSoc": 500, "socSet": 1000}); m.state_for("aio")["sn"] = "RO4"; m.state_for("aio")["ts"] = _t.time()
+c, ob = report_for("aio")
+check("AIO ohne acMode/socLimit: 200, acMode 2, socLimit 0", c == 200 and ob["properties"].get("acMode") == 2 and ob["properties"].get("socLimit") == 0, (c, ob))
+m.state_for("aio")["props"]["electricLevel"] = 50
+c, ob = report_for("aio"); check("AIO: Ladestand = minSoc -> socLimit 2 (leer)", c == 200 and ob["properties"]["socLimit"] == 2, (c, ob))
+m.state_for("aio")["props"]["electricLevel"] = 100
+c, ob = report_for("aio"); check("AIO: Ladestand = socSet -> socLimit 1 (voll)", c == 200 and ob["properties"]["socLimit"] == 1, (c, ob))
+m.state_for("aio")["props"].pop("electricLevel")
+c, ob = report_for("aio"); check("AIO ohne electricLevel bleibt 503 (kein Raten)", c == 503 and "electricLevel" in ob.get("missing", []), (c, ob))
+m.state_for("aio")["props"].update({"electricLevel": 60, "acMode": 1, "socLimit": 1})
+c, ob = report_for("aio"); check("AIO: gemeldete Werte werden nicht ueberschrieben", c == 200 and ob["properties"]["acMode"] == 1 and ob["properties"]["socLimit"] == 1, (c, ob))
+reset([dict(device("sf", "yWF7hV", "X1"), kind="solarflow")])
+m.state_for("sf")["props"].update({"electricLevel": 60}); m.state_for("sf")["sn"] = "S"; m.state_for("sf")["ts"] = _t.time()
+c, ob = report_for("sf"); check("Andere Geraeteart (SolarFlow) ohne acMode bleibt 503", c == 503, (c, ob))
+m.STATE.clear()
+
 print("\n== Ergebnis: %d ok, %d fail ==" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

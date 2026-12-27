@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.15"
+APP_VERSION = "0.2.0-alpha.16"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -156,6 +156,23 @@ def effective_sn(d, st_sn, props=None):
         if isinstance(v, str) and v.strip():
             return v.strip()
     return ""
+
+
+def fill_aio_fields(props):
+    """AIO 2400 (solarFlowAIO): meldet acMode/socLimit nie als Property (Hamsterberg #9). Der AIO kann nur entladen
+    (Zendure-HA: kein AC-Laden), also gilt acMode 2. socLimit wird aus Ladestand, minSoc und socSet abgeleitet (0 normal,
+    1 voll, 2 leer), aber nur wenn electricLevel vorliegt. Gemeldete Werte werden nie ueberschrieben."""
+    if props.get("acMode") is None:
+        props["acMode"] = 2
+    if props.get("socLimit") is None and props.get("electricLevel") is not None:
+        try:
+            soc = float(props["electricLevel"])
+            lo = float(props["minSoc"]) / 10.0 if props.get("minSoc") is not None else None
+            hi = float(props["socSet"]) / 10.0 if props.get("socSet") is not None else 100.0
+            props["socLimit"] = 2 if (lo is not None and soc <= lo) else 1 if soc >= hi else 0
+        except (TypeError, ValueError):
+            pass
+    return props
 
 
 def device_by_topic(prod, dev):
@@ -1048,6 +1065,8 @@ class FacadeHandler(BaseHTTPRequestHandler):
                     if p.get(k) is None:
                         p[k] = v
                 required = ()
+            if p and device_kind(d) == "aio":
+                fill_aio_fields(p)
             if p and is_stale(st.get("ts")):
                 age = int(time.time() - st["ts"])
                 if not _STALE_SEEN.get(name):

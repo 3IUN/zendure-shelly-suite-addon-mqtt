@@ -184,6 +184,10 @@ beendet es sich danach selbst und systemd startet es mit dem neuen Code neu (`Re
 und sagt ehrlich, wenn das nicht geht: dann bitte von Hand neu starten. Ältere Versionen (bis alpha.14) meldeten den Neustart fälschlich als
 erfolgreich, obwohl er ohne Root-Rechte scheiterte; bei ihnen nach dem Update einmal `./install.sh` ausführen oder den Dienst neu starten.
 
+### AIO 2400
+
+Der AIO 2400 (`solarFlowAIO`) meldet `acMode` und `socLimit` nicht als Property. Für Geräte der Art `aio` setzt die Bridge deshalb `acMode` auf 2 (der AIO kann nur entladen) und leitet `socLimit` aus `electricLevel`, `minSoc` und `socSet` ab (0 normal, 1 voll, 2 leer). Vom Gerät gemeldete Werte werden nie überschrieben. Fehlt `electricLevel`, antwortet `properties/report` weiter mit 503.
+
 ## MQTT-Topics
 
 ```
