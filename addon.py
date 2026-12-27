@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.12"
+APP_VERSION = "0.2.0-alpha.13"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -595,6 +595,26 @@ def _request_getAll(d):
 
 _GETALL_INTERVAL = 60.0
 
+# Veraltete Werte: Meldet ein Geraet laenger als stale_after_s nichts mehr (auch nicht auf den getAll-Poll alle 60 s),
+# antwortet der Report mit 503 statt die zuletzt gemerkten Werte ewig mit 200 auszuliefern - sonst merkt der Controller
+# den Ausfall nicht (Surfer #8). 0 = aus. Standard 300 s = mehrere unbeantwortete getAll-Abfragen.
+STALE_AFTER_DEFAULT = 300.0
+_STALE_SEEN = {}     # name -> True, solange 503 wegen veraltet ausgeliefert wird (nur fuer Log-Meldung beim Wechsel)
+
+def _stale_limit():
+    try:
+        v = float(CONFIG.get("stale_after_s", STALE_AFTER_DEFAULT))
+    except (TypeError, ValueError):
+        v = STALE_AFTER_DEFAULT
+    return v if v > 0 else 0.0
+
+def is_stale(ts, now=None):
+    """True, wenn der letzte Report aelter als das Limit ist (ts 0/None = noch nie gemeldet -> nicht 'veraltet')."""
+    lim = _stale_limit()
+    if not lim or not ts:
+        return False
+    return ((now if now is not None else time.time()) - ts) > lim
+
 
 def _getall_poll():
     """Periodisch properties/read (getAll) fuer alle gerouteten Geraete senden.
@@ -993,7 +1013,7 @@ class FacadeHandler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[1] == "properties" and parts[2] == "report":
             with STATE_LOCK:      # Schnappschuss: MQTT-Thread aendert den State parallel
                 _s = state_for(name)
-                st = {"sn": _s["sn"], "props": dict(_s["props"]),
+                st = {"sn": _s["sn"], "props": dict(_s["props"]), "ts": _s.get("ts"),
                       "first_ts": _s.get("first_ts"), "level_seen": _s.get("level_seen"),
                       "packData": ([dict(x) for x in _s["packData"] if isinstance(x, dict)]
                                    if isinstance(_s.get("packData"), list) else None)}
@@ -1015,6 +1035,14 @@ class FacadeHandler(BaseHTTPRequestHandler):
                     if p.get(k) is None:
                         p[k] = v
                 required = ()
+            if p and is_stale(st.get("ts")):
+                age = int(time.time() - st["ts"])
+                if not _STALE_SEEN.get(name):
+                    _STALE_SEEN[name] = True
+                    log("%s: seit %d s keine Meldung (Limit %d s) -> Report 503 (veraltet)" % (name, age, int(_stale_limit())))
+                return self._send(503, {"error": "report veraltet", "age": age, "max": int(_stale_limit())})
+            if _STALE_SEEN.pop(name, None):
+                log("%s: meldet wieder -> Report wieder 200" % name)
             if not st["sn"] or not p or any(p.get(k) is None for k in required):
                 missing = [k for k in required if p.get(k) is None]
                 if not p:
@@ -1735,6 +1763,7 @@ class UIHandler(BaseHTTPRequestHandler):
                              "kind": device_kind(d),
                              "hyper_proto": d.get("hyper_proto"),
                              "report_age": (round(time.time() - st["ts"]) if st["ts"] else None),
+                             "stale": is_stale(st["ts"]),
                              "soc": st["props"].get("electricLevel"),
                              "ts": st["ts"]})
             return self._json(200, {"devices": devs, "mqtt": MQTT_CONNECTED, "stats": STATS,

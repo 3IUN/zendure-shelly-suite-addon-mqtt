@@ -388,7 +388,7 @@ class _H(m.FacadeHandler):
     def __init__(self):
         pass  # zum Test ohne echten Socket
 m.STATE.clear()
-m.STATE["h"] = {"sn": "S", "props": {"electricLevel": 50}, "ts": 1.0}  # nur soc -> unvollstaendig
+m.STATE["h"] = {"sn": "S", "props": {"electricLevel": 50}, "ts": __import__("time").time()}  # nur soc -> unvollstaendig
 m.CONFIG["devices"] = [{"name": "h", "prodkey": "gDa3tb", "deviceId": "D"}]
 _rcalls = []
 h2 = _H()

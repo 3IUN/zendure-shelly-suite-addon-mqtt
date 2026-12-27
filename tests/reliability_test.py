@@ -124,7 +124,7 @@ finally:
 
 # ---- 8. Report ist ein Schnappschuss (kein Zugriff auf den Live-State) ----
 d = D(); fresh([d])
-m.STATE["sf"] = {"sn": "S", "props": {"electricLevel": 50, "acMode": 2, "socLimit": 0}, "packData": [{"sn": "P", "minVol": 3000}], "ts": 1}
+m.STATE["sf"] = {"sn": "S", "props": {"electricLevel": 50, "acMode": 2, "socLimit": 0}, "packData": [{"sn": "P", "minVol": 3000}], "ts": __import__("time").time()}
 got = []
 h = m.FacadeHandler.__new__(m.FacadeHandler); h.path = "/sf/properties/report"
 h._send = lambda code, obj: got.append((code, obj))
@@ -137,7 +137,7 @@ check("Report-Properties sind eine Kopie", obj["properties"] is not m.STATE["sf"
 # ---- 9. Geraete ohne Akku (reine Wechselrichter) duerfen nicht "offline" sein ----
 def report(d, props, **st_extra):
     fresh([d])
-    st = {"sn": "S", "props": dict(props), "packData": [], "ts": 1}
+    st = {"sn": "S", "props": dict(props), "packData": [], "ts": __import__("time").time()}
     st.update(st_extra); m.STATE[d["name"]] = st
     got = []
     h = m.FacadeHandler.__new__(m.FacadeHandler); h.path = "/%s/properties/report" % d["name"]

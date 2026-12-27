@@ -162,6 +162,15 @@ damit das Gerät erreichbar bleibt und einspeisen kann. Erkannt wird das
 - automatisch, wenn ein Gerät länger als ca. 2 Minuten nie ein `electricLevel` gemeldet hat, oder `packNum: 0` meldet,
 - oder explizit je Gerät in `addon_config.json`: `"battery": false` (bzw. `"kind": "inverter"`); `"battery": true` erzwingt die strenge Prüfung.
 
+### Veraltete Werte
+
+Die Bridge merkt sich die zuletzt gemeldeten Werte. Meldet ein Gerät aber länger als `stale_after_s` Sekunden nichts mehr
+(auch nicht auf die `getAll`-Abfrage, die alle 60 s gesendet wird), antwortet `properties/report` mit
+`503 {"error":"report veraltet","age":…,"max":…}` statt die alten Werte weiter mit 200 auszuliefern. Der Controller sieht
+das Gerät dann als nicht erreichbar, bis es wieder meldet. Standard: `300` (Sekunden), `0` schaltet die Prüfung ab;
+Einstellung als Eintrag `"stale_after_s"` auf oberster Ebene in `addon_config.json`. Der Zustand steht auch in `/api/status`
+(`stale`) und im Log.
+
 ## MQTT-Topics
 
 ```

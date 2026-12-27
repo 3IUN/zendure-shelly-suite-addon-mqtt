@@ -190,7 +190,7 @@ check("MQTT getrennt: Write schlaegt fehl", ok is False, info)
 class _FH(m.FacadeHandler):
     def __init__(self): pass
 m.STATE.clear()
-m.STATE["s"] = {"sn": "S", "props": {"electricLevel": 40}, "ts": 1.0}   # nur soc
+m.STATE["s"] = {"sn": "S", "props": {"electricLevel": 40}, "ts": __import__("time").time()}   # nur soc, frisch
 m.CONFIG["devices"] = [device("s", "nVyeqM")]
 _out = []
 h = _FH(); h.path = "/s/properties/report"; h._send = lambda c, o: _out.append((c, o))
@@ -220,6 +220,42 @@ m.on_mqtt_message(None, None, msg)
 stp = m.state_for("s")
 check("packData eigene Meldung -> eigene Ebene", "packData" not in stp["props"]
       and isinstance(stp.get("packData"), list) and len(stp["packData"]) == 1, stp.get("packData"))
+
+# --- 10) veraltete Werte -> 503 (Surfer #8), Erholung -> 200 ---
+import time as _t
+def report_for(name):
+    o = []
+    hh = _FH(); hh.path = "/%s/properties/report" % name; hh._send = lambda c, ob: o.append((c, ob))
+    m.FacadeHandler.do_GET(hh)
+    return o[0] if o else (None, None)
+reset([device("s", "nVyeqM")])
+m.CONFIG.pop("stale_after_s", None)
+seed_state("s", electricLevel=40, acMode=2, socLimit=0, outputHomePower=500, gridInputPower=0)
+m.state_for("s")["ts"] = _t.time() - 60
+c, _ = report_for("s")
+check("Stale: Meldung vor 60 s -> 200", c == 200, c)
+m.state_for("s")["ts"] = _t.time() - 400
+c, ob = report_for("s")
+check("Stale: Meldung vor 400 s -> 503 'report veraltet'", c == 503 and ob.get("error") == "report veraltet" and ob.get("age", 0) >= 399, (c, ob))
+m.state_for("s")["ts"] = _t.time() - 1
+c, _ = report_for("s")
+check("Stale: Geraet meldet wieder -> 200", c == 200, c)
+m.CONFIG["stale_after_s"] = 0
+m.state_for("s")["ts"] = _t.time() - 5000
+c, _ = report_for("s")
+check("Stale: stale_after_s=0 schaltet die Pruefung ab -> 200", c == 200, c)
+m.CONFIG["stale_after_s"] = 120
+m.state_for("s")["ts"] = _t.time() - 150
+c, ob = report_for("s")
+check("Stale: konfigurierbar (120 s) -> 503", c == 503 and ob.get("max") == 120, (c, ob))
+m.CONFIG.pop("stale_after_s", None)
+m.STATE.clear()
+# batterieloser Wechselrichter: gleiche Regel, aber frische Meldungen duerfen ihn nie offline machen
+reset([dict(device("w", "nVyeqM"), battery=False)])
+m.state_for("w")["props"].update({"outputHomePower": 100, "gridInputPower": 0}); m.state_for("w")["sn"] = "SER-w"; m.state_for("w")["ts"] = _t.time() - 20
+c, _ = report_for("w")
+check("Stale: batterieloses Geraet, Meldung vor 20 s -> 200 (nicht offline)", c == 200, c)
+m.STATE.clear()
 
 print("\n== Ergebnis: %d ok, %d fail ==" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
