@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.16"
+APP_VERSION = "0.2.0-alpha.17"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -156,6 +156,27 @@ def effective_sn(d, st_sn, props=None):
         if isinstance(v, str) and v.strip():
             return v.strip()
     return ""
+
+
+def derive_hyper_acmode(props):
+    """Hyper: wird ueber deviceAutomation/hemsEP gesteuert, nicht ueber acMode, und meldet beim Entladen weiter acMode 1.
+    Surfers Controller nimmt je nach acMode nur EINEN der beiden Leistungswerte und rechnet sonst mit 0 W Ist-Leistung
+    (Thomas #6: Soll nur halb so hoch wie noetig). Daher acMode aus der gemeldeten Leistung ableiten (Vorschlag Surfer):
+    Netzbezug > 0 -> 1, Abgabe > 0 -> 2. Bei 0/0 oder ohne Leistungswerte bleibt der gemeldete Wert."""
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    out, inp = num(props.get("outputHomePower")), num(props.get("gridInputPower"))
+    if out is None and inp is None:
+        return props
+    out, inp = out or 0.0, inp or 0.0
+    if inp > 0:
+        props["acMode"] = 1
+    elif out > 0:
+        props["acMode"] = 2
+    return props
 
 
 def fill_aio_fields(props):
@@ -1067,6 +1088,8 @@ class FacadeHandler(BaseHTTPRequestHandler):
                 required = ()
             if p and device_kind(d) == "aio":
                 fill_aio_fields(p)
+            elif p and device_kind(d) == "hyper":
+                derive_hyper_acmode(p)
             if p and is_stale(st.get("ts")):
                 age = int(time.time() - st["ts"])
                 if not _STALE_SEEN.get(name):

@@ -288,5 +288,29 @@ m.state_for("sf")["props"].update({"electricLevel": 60}); m.state_for("sf")["sn"
 c, ob = report_for("sf"); check("Andere Geraeteart (SolarFlow) ohne acMode bleibt 503", c == 503, (c, ob))
 m.STATE.clear()
 
+# --- 13) Hyper: acMode aus der Leistung ableiten (Surfer-Vorschlag, Thomas #6); nur beim Hyper ---
+def kind_report(kind, **props):
+    reset([dict(device("k", "pk", "D"), kind=kind)])
+    base = {"electricLevel": 60, "acMode": 1, "socLimit": 0}
+    base.update(props)
+    m.state_for("k")["props"].update(base); m.state_for("k")["sn"] = "S"; m.state_for("k")["ts"] = _t.time()
+    return report_for("k")
+c, ob = kind_report("hyper", outputHomePower=254, gridInputPower=0)
+check("Hyper entlaedt mit gemeldetem acMode 1 -> Report acMode 2", c == 200 and ob["properties"]["acMode"] == 2, (c, ob))
+c, ob = kind_report("hyper", acMode=2, outputHomePower=0, gridInputPower=300)
+check("Hyper laedt mit gemeldetem acMode 2 -> Report acMode 1", c == 200 and ob["properties"]["acMode"] == 1, (c, ob))
+c, ob = kind_report("hyper", acMode=2, outputHomePower=0, gridInputPower=0)
+check("Hyper 0/0: gemeldeter acMode bleibt", c == 200 and ob["properties"]["acMode"] == 2, (c, ob))
+c, ob = kind_report("hyper", acMode=2)
+check("Hyper ohne Leistungswerte: gemeldeter acMode bleibt", c == 200 and ob["properties"]["acMode"] == 2, (c, ob))
+c, ob = kind_report("hyper", outputHomePower="254", gridInputPower=None)
+check("Hyper: Leistung als Text/None wird verkraftet", c == 200 and ob["properties"]["acMode"] == 2, (c, ob))
+for kd in ("solarflow", "hub", "ace"):
+    c, ob = kind_report(kd, outputHomePower=254, gridInputPower=0)
+    check("%s: acMode bleibt unveraendert (nur Hyper wird abgeleitet)" % kd, c == 200 and ob["properties"]["acMode"] == 1, (c, ob))
+c, ob = kind_report("aio", outputHomePower=254, gridInputPower=0)
+check("aio: acMode bleibt (eigener Fallback, keine Ableitung)", c == 200 and ob["properties"]["acMode"] == 1, (c, ob))
+m.STATE.clear()
+
 print("\n== Ergebnis: %d ok, %d fail ==" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

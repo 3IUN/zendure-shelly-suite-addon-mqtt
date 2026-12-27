@@ -188,6 +188,10 @@ erfolgreich, obwohl er ohne Root-Rechte scheiterte; bei ihnen nach dem Update ei
 
 Der AIO 2400 (`solarFlowAIO`) meldet `acMode` und `socLimit` nicht als Property. Für Geräte der Art `aio` setzt die Bridge deshalb `acMode` auf 2 (der AIO kann nur entladen) und leitet `socLimit` aus `electricLevel`, `minSoc` und `socSet` ab (0 normal, 1 voll, 2 leer). Vom Gerät gemeldete Werte werden nie überschrieben. Fehlt `electricLevel`, antwortet `properties/report` weiter mit 503.
 
+### Hyper: acMode aus der Leistung
+
+Der Hyper wird über `deviceAutomation`/`hemsEP` gesteuert und meldet `acMode` beim Entladen weiter als 1. Surfers Controller nimmt je nach `acMode` nur einen der beiden Leistungswerte und rechnet sonst mit 0 W Ist-Leistung (Folge: Sollwert nur etwa halb so hoch wie nötig). Für Geräte der Art `hyper` setzt die Bridge `acMode` im Report deshalb aus der gemeldeten Leistung: `gridInputPower` größer 0 ergibt 1, sonst `outputHomePower` größer 0 ergibt 2. Bei 0/0 oder ohne Leistungswerte bleibt der gemeldete Wert. Andere Geräteklassen sind unverändert.
+
 ## MQTT-Topics
 
 ```
