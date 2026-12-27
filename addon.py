@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.14"
+APP_VERSION = "0.2.0-alpha.15"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -1369,8 +1369,19 @@ def update_addon():
         log("Update: %d Datei(en) ersetzt (%s)" % (len(replaced), ", ".join(replaced)))
 
         if not IS_WIN and not platform.system().lower().startswith("darwin"):
-            run_cmd(["systemctl", "restart", "zendure-addon-mqtt"], timeout=60)
-            return True, "Aktualisiert (%d Datei(en)) und Dienst neu gestartet." % len(replaced)
+            # Der Dienst laeuft als normaler Benutzer: `systemctl restart` scheitert dort ohne Root (der Rueckgabewert
+            # wurde frueher ignoriert, die Meldung "neu gestartet" war dann falsch und der alte Code lief weiter).
+            # Unter systemd (Restart=always) beendet sich der Prozess deshalb selbst, systemd startet ihn mit dem neuen Code.
+            if os.environ.get("INVOCATION_ID"):
+                t = threading.Timer(2.0, lambda: os._exit(0))
+                t.daemon = True
+                t.start()
+                log("Update: Prozess beendet sich in 2 s, systemd startet ihn mit dem neuen Code neu")
+                return True, "Aktualisiert (%d Datei(en)). Das Add-on startet in wenigen Sekunden neu." % len(replaced)
+            rc, out = run_cmd(["systemctl", "restart", "zendure-addon-mqtt"], timeout=60)
+            if rc == 0:
+                return True, "Aktualisiert (%d Datei(en)) und Dienst neu gestartet." % len(replaced)
+            return True, "Aktualisiert (%d Datei(en)). Bitte das Add-on neu starten (automatischer Neustart nicht moeglich)." % len(replaced)
         return True, "Aktualisiert (%d Datei(en)). Bitte den Dienst neu starten." % len(replaced)
     except Exception as e:
         log("Update fehlgeschlagen: %s" % e)

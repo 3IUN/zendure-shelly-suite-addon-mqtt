@@ -177,6 +177,13 @@ Meldet ein Gerät keine Seriennummer (`sn`) in seinen MQTT-Nachrichten (z. B. ma
 ersatzweise `sn` aus `addon_config.json`, dann `snNumber`/`sn` aus dem Report-Inhalt und zuletzt die `deviceId` aus dem Topic.
 Surfers Controller braucht nur eine stabile, nicht leere Kennung; ohne sie antwortete `properties/report` zuvor dauerhaft mit 503.
 
+### Update und Neustart
+
+Der Update-Knopf im Assistenten ersetzt die Dateien im installierten Ordner (nicht im Git-Klon). Läuft das Add-on als systemd-Dienst,
+beendet es sich danach selbst und systemd startet es mit dem neuen Code neu (`Restart=always`). Ohne systemd versucht es `systemctl restart`
+und sagt ehrlich, wenn das nicht geht: dann bitte von Hand neu starten. Ältere Versionen (bis alpha.14) meldeten den Neustart fälschlich als
+erfolgreich, obwohl er ohne Root-Rechte scheiterte; bei ihnen nach dem Update einmal `./install.sh` ausführen oder den Dienst neu starten.
+
 ## MQTT-Topics
 
 ```

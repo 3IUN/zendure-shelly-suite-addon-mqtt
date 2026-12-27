@@ -267,7 +267,7 @@ if not m.IS_WIN:
         os.rmdir(tmpdir)
 
 # ---------- update_addon: holt Release-Tag-ZIP (nie main), ersetzt Dateien, behaelt config ----------
-import zipfile, shutil
+import zipfile, shutil, time
 _upd_tmp = tempfile.mkdtemp(prefix="addon-upd-test-")
 _orig_app, _orig_run, _orig_url, _orig_tag = m.APP_DIR, m.run_cmd, m.urlopen, m.latest_release_tag
 _upd_calls = []
@@ -306,6 +306,40 @@ finally:
     m.urlopen = _orig_url
     m.latest_release_tag = _orig_tag
     shutil.rmtree(_upd_tmp, ignore_errors=True)
+
+# ---------- update_addon: Neustart (systemd-Selbstbeendigung, Rueckgabewert von systemctl pruefen) ----------
+def _run_update_variant(invocation_id, rc):
+    tmp = tempfile.mkdtemp(prefix="addon-upd-test2-")
+    saved = (m.APP_DIR, m.run_cmd, m.urlopen, m.latest_release_tag, m.os._exit, os.environ.get("INVOCATION_ID"))
+    exits = []
+    try:
+        m.APP_DIR = tmp
+        m.latest_release_tag = lambda repo="": "v0.2.0-alpha.6"
+        m.urlopen = _fake_grab
+        m.run_cmd = lambda cmd, timeout=0, cwd=None: (_upd_calls.append(cmd), (rc, "x"))[1]
+        m.os._exit = lambda code=0: exits.append(code)
+        if invocation_id is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = invocation_id
+        _upd_calls.clear()
+        ok2, msg2 = m.update_addon()
+        time.sleep(2.6)
+        return ok2, msg2, list(_upd_calls), exits
+    finally:
+        m.APP_DIR, m.run_cmd, m.urlopen, m.latest_release_tag, m.os._exit = saved[:5]
+        if saved[5] is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = saved[5]
+        shutil.rmtree(tmp, ignore_errors=True)
+
+ok2, msg2, calls2, exits2 = _run_update_variant("abc123", 1)
+check("update unter systemd: Prozess beendet sich selbst (kein systemctl)", ok2 and exits2 == [0] and not calls2 and "startet in wenigen Sekunden neu" in msg2, (msg2, calls2, exits2))
+ok2, msg2, calls2, exits2 = _run_update_variant(None, 0)
+check("update ohne systemd: systemctl ok -> 'neu gestartet'", ok2 and exits2 == [] and "neu gestartet" in msg2 and any("restart" in repr(c) for c in calls2), (msg2, calls2))
+ok2, msg2, calls2, exits2 = _run_update_variant(None, 1)
+check("update ohne systemd: systemctl scheitert -> ehrliche Meldung 'bitte neu starten'", ok2 and "Bitte das Add-on neu starten" in msg2 and "neu gestartet" not in msg2, msg2)
 
 # ---------- latest_release_tag: stable-latest leer, Fallback auf Prerelease-Liste ----------
 _orig_url_lr = m.urlopen
