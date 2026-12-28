@@ -103,12 +103,12 @@ dryRun-Schalter (einzeln oder alle), Log.
 Unten im Einrichtungsassistenten steht der Bereich **Hilfe & Bug melden**:
 
 1. Kurz beschreiben, was passiert ist (und was du erwartet hast), Log-Umfang wählen.
-2. **Bericht erstellen** – der Bericht enthält Version, Git-Branch/Commit, System, Geräte mit Report-Status (fehlende Werte) und einen Log-Ausschnitt. Passwörter und Tokens sind geschwärzt, Seriennummern auf die letzten 4 Zeichen gekürzt. Bitte vor dem Posten kurz durchsehen.
-3. **Kopieren**, **Als Datei speichern** oder **Auf GitHub melden** (öffnet das Bug-Formular, der Bericht liegt in der Zwischenablage). **Nur Log herunterladen** lädt den Log-Ausschnitt als Textdatei.
+2. Auf einen der Knöpfe klicken – der Bericht wird dabei automatisch erstellt: **Auf GitHub melden** (Bericht als .txt speichern, kopieren und das Bug-Formular mit vorausgefüllten Feldern öffnen), **Bericht als .txt speichern**, **Bericht kopieren** oder **Nur Log herunterladen**.
+3. Der Bericht enthält Version, Git-Branch/Commit, System, Geräte mit Report-Status (fehlende Werte) und einen Log-Ausschnitt. Passwörter und Tokens sind geschwärzt, Seriennummern auf die letzten 4 Zeichen gekürzt. Bitte vor dem Posten kurz durchsehen. Im GitHub-Formular steht eine gekürzte Vorschau; sie wird mit dem vollen Bericht ersetzt (Strg+A, Strg+V) oder die .txt-Datei wird in das Feld gezogen.
 
 Der Bericht ist auch direkt abrufbar: `http://<host>:8790/api/diagnostics` (Parameter `mode=issues|all`, `minutes=N`, `n=Zeilen`, `section=log`, `download=1`).
 
-Die Fußzeile des Assistenten zeigt Version, Branch und Commit (z. B. `v0.2.0-alpha.17 · main@452d582`). Steht der Klon nicht auf `main`, erscheint eine Warnung – `install.sh` warnt ebenfalls. Neue Versionen erscheinen nur auf `main`:
+Die Fußzeile des Assistenten zeigt Version, Branch und Commit (z. B. `v0.3.0-alpha.1 · main@abc1234`). Steht der Klon nicht auf `main`, erscheint eine Warnung – `install.sh` warnt ebenfalls. Neue Versionen erscheinen nur auf `main`:
 
 ```
 git checkout main && git pull && ./install.sh

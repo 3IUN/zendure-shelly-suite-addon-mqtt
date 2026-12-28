@@ -180,7 +180,7 @@
 
   <div class="card" id="bugCard">
     <h2>Hilfe &amp; Bug melden</h2>
-    <p>Erzeugt einen Bericht mit Version, Branch, Geräten, Report-Status und Log-Ausschnitt (Passwörter und Tokens sind geschwärzt, Seriennummern gekürzt). Den Bericht kannst du direkt in ein GitHub-Issue einfügen.</p>
+    <p>Erzeugt einen Bericht mit Version, Branch, Geräten, Report-Status und Log-Ausschnitt (Passwörter und Tokens sind geschwärzt, Seriennummern gekürzt). Er wird beim Klick auf einen der Knöpfe automatisch erstellt (Datei, Zwischenablage oder GitHub).</p>
     <div class="row">
       <label class="mut" style="display:block;width:100%">Was ist passiert? <span class="bad">*</span>
         <textarea id="bugWhat" rows="3" placeholder="z. B. Hyper erscheint nicht in der Suite / Sollwert wird halbiert / Report liefert 503"></textarea></label>
@@ -197,10 +197,9 @@
         </select></label>
     </div>
     <div class="row" style="margin-top:10px">
-      <button onclick="bugBuild()">Bericht erstellen</button>
-      <button class="sec" onclick="bugCopy()">Kopieren</button>
-      <button class="sec" onclick="bugDownload()">Als Datei speichern</button>
-      <button class="sec" onclick="bugGithub()">Auf GitHub melden</button>
+      <button onclick="bugGithub()">Auf GitHub melden</button>
+      <button class="sec" onclick="bugDownload()">Bericht als .txt speichern</button>
+      <button class="sec" onclick="bugCopy()">Bericht kopieren</button>
       <button class="sec" onclick="logDownload()">Nur Log herunterladen</button>
     </div>
     <div class="msg" id="bugMsg"></div>
@@ -590,13 +589,13 @@ async function bugBuild(){
       + '### Nachstellen / Hintergrund\n' + ($('bugSteps').value.trim() || '-') + '\n\n'
       + diag;
     const out = $('bugOut'); out.value = txt; out.style.display = 'block';
-    $('bugMsg').textContent = 'Bericht erstellt. Bitte kurz durchsehen, bevor du ihn postest.';
+    $('bugMsg').textContent = 'Bericht erstellt (unten zur Kontrolle).';
     return txt;
   } catch(e){ $('bugMsg').textContent = 'Fehler: '+e.message; return null; }
 }
 function copyText(text){
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-  // http im LAN ist kein "secure context" -> Fallback ueber markiertes Textfeld
+  // http im LAN ist kein "secure context" -> Fallback ueber ein temporaeres Textfeld
   return new Promise((res, rej)=>{
     const ta = document.createElement('textarea'); ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
     document.body.appendChild(ta); ta.select();
@@ -605,7 +604,7 @@ function copyText(text){
   });
 }
 async function bugCopy(){
-  const t = $('bugOut').value || await bugBuild(); if (!t) return;
+  const t = await bugBuild(); if (!t) return;
   try { await copyText(t); $('bugMsg').textContent = '✔ In die Zwischenablage kopiert.'; }
   catch(e){ $('bugMsg').textContent = e.message; $('bugOut').select(); }
 }
@@ -615,24 +614,61 @@ function saveBlob(name, text){
   a.download = name; document.body.appendChild(a); a.click();
   setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
+function bugFileName(){
+  const d = new Date(), p = (n)=>String(n).padStart(2,'0');
+  return 'zendure-addon-bugreport-' + d.getFullYear() + p(d.getMonth()+1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.txt';
+}
 async function bugDownload(){
-  const t = $('bugOut').value || await bugBuild(); if (!t) return;
-  saveBlob('zendure-addon-bugreport-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.md', t);
+  const t = await bugBuild(); if (!t) return;
+  saveBlob(bugFileName(), t);
+  $('bugMsg').textContent = '✔ Bericht als Textdatei gespeichert (Downloads).';
 }
 function logDownload(){
   window.location = 'api/diagnostics?section=log&download=1&'+bugLogParams();
 }
+// GitHub-Bug-Formular mit vorausgefuellten Feldern oeffnen. URLs sind auf ca. 8 KB begrenzt:
+// der Diagnose-Text wird dafuer gekuerzt (Kopf + letzte Logzeilen); der volle Bericht liegt in Datei + Zwischenablage.
+function bugShortDiag(diag, budget){
+  if (encodeURIComponent(diag).length <= budget) return diag;
+  const iLog = diag.indexOf('#### Log');
+  const head = (iLog > 0 ? diag.slice(0, iLog) : diag).trimEnd();
+  let logLines = [];
+  if (iLog > 0) logLines = diag.slice(iLog).split('\n').filter((l, i) => i > 1 && l !== '```');
+  const note = '\n\n_(gekürzt – vollständigen Bericht aus dem Assistenten ergänzen)_';
+  let keep = Math.min(logLines.length, 40);
+  for (;;) {
+    const body = head + (keep ? '\n\n#### Log (letzte ' + keep + ' Zeilen)\n```\n' + logLines.slice(-keep).join('\n') + '\n```' : '') + note;
+    if (encodeURIComponent(body).length <= budget || keep === 0) return body;
+    keep = Math.floor(keep * 0.7);
+  }
+}
 async function bugGithub(){
-  const t = $('bugOut').value || await bugBuild(); if (!t) return;
+  // Tab sofort oeffnen (Popup-Blocker), URL folgt nach dem Erstellen des Berichts
+  const w = window.open('', '_blank');
+  const t = await bugBuild();
+  if (!t) { if (w) w.close(); return; }
   let copied = false;
   try { await copyText(t); copied = true; } catch(e){}
+  saveBlob(bugFileName(), t);
   const repo = (BS && BS.repo) || '3IUN/zendure-shelly-suite-addon-mqtt';
-  const title = encodeURIComponent('[Bug] ' + $('bugWhat').value.trim().split('\n')[0].slice(0, 80));
-  const ver = encodeURIComponent((BS && BS.version) || '');
-  window.open('https://github.com/'+repo+'/issues/new?template=bug_report.yml&title='+title+'&version='+ver, '_blank', 'noopener');
-  $('bugMsg').textContent = copied
-    ? '✔ Bericht kopiert. GitHub wurde geöffnet: Im Feld „Diagnose“ einfügen (Strg+V).'
-    : 'GitHub geöffnet. Bericht bitte mit „Kopieren“ oder „Als Datei speichern“ anhängen.';
+  const what = $('bugWhat').value.trim();
+  const enc = encodeURIComponent;
+  const parts = [
+    'template=bug_report.yml',
+    'title=' + enc('[Bug] ' + what.split('\n')[0].slice(0, 80)),
+    'version=' + enc((BS && BS.version) || ''),
+    'what=' + enc(what),
+  ];
+  const ex = $('bugExpect').value.trim(); if (ex) parts.push('expected=' + enc(ex));
+  const st = $('bugSteps').value.trim(); if (st) parts.push('steps=' + enc(st));
+  const base = 'https://github.com/' + repo + '/issues/new?' + parts.join('&');
+  const diag = t.slice(t.indexOf('### Diagnose'));
+  const budget = 7400 - base.length - 12;
+  const short = budget > 600 ? bugShortDiag(diag, budget) : '';
+  const url = base + (short ? '&diagnose=' + enc(short) : '');
+  if (w) { try { w.opener = null; } catch(e){} w.location.href = url; } else { window.open(url, '_blank', 'noopener'); }
+  $('bugMsg').textContent = 'GitHub ist geöffnet, die Felder sind vorausgefüllt. Der volle Bericht wurde als Textdatei gespeichert'
+    + (copied ? ' und kopiert' : '') + ': im Feld „Diagnose“ mit Strg+A, Strg+V ersetzen (oder die .txt-Datei in das Feld ziehen), dann „Submit“.';
 }
 
 async function boot(){

@@ -6,12 +6,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        Am schnellsten geht es über den Einrichtungsassistenten des Add-ons: Abschnitt **Hilfe & Bug melden** → *Bericht erstellen* → *Auf GitHub melden*. Der Bericht enthält Version, Branch, Geräte, Report-Status und den Log-Ausschnitt (Passwörter/Tokens geschwärzt). Bitte vor dem Absenden kurz durchsehen.
+        Am schnellsten geht es über den Einrichtungsassistenten des Add-ons: Abschnitt **Hilfe & Bug melden** → *Auf GitHub melden* (der Bericht wird dabei automatisch erstellt, als .txt gespeichert und kopiert). Der Bericht enthält Version, Branch, Geräte, Report-Status und den Log-Ausschnitt (Passwörter/Tokens geschwärzt). Bitte vor dem Absenden kurz durchsehen.
   - type: input
     id: version
     attributes:
       label: Add-on-Version
-      description: Steht unten im Assistenten, z. B. `v0.2.0-alpha.17 · main@452d582`.
+      description: Steht unten im Assistenten, z. B. `v0.3.0-alpha.1 · main@abc1234`.
     validations:
       required: true
   - type: textarea
@@ -33,7 +33,7 @@ body:
     id: diagnose
     attributes:
       label: Diagnose-Bericht
-      description: Aus dem Assistenten kopieren (Strg+V) oder die Datei hier hineinziehen.
+      description: Der Assistent hat eine gekürzte Vorschau eingetragen. Bitte durch den vollen Bericht ersetzen (Strg+A, dann Strg+V) oder die gespeicherte .txt-Datei in dieses Feld ziehen.
       render: markdown
     validations:
       required: true
