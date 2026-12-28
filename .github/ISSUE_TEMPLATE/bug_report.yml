@@ -1,0 +1,39 @@
+name: Bug melden
+description: Etwas funktioniert nicht wie erwartet
+title: "[Bug] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Am schnellsten geht es über den Einrichtungsassistenten des Add-ons: Abschnitt **Hilfe & Bug melden** → *Bericht erstellen* → *Auf GitHub melden*. Der Bericht enthält Version, Branch, Geräte, Report-Status und den Log-Ausschnitt (Passwörter/Tokens geschwärzt). Bitte vor dem Absenden kurz durchsehen.
+  - type: input
+    id: version
+    attributes:
+      label: Add-on-Version
+      description: Steht unten im Assistenten, z. B. `v0.2.0-alpha.17 · main@452d582`.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Was ist passiert?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Was hast du erwartet?
+  - type: textarea
+    id: steps
+    attributes:
+      label: Wie kann man es nachstellen? (optional)
+      description: Seit wann, was wurde zuletzt geändert oder aktualisiert?
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: Diagnose-Bericht
+      description: Aus dem Assistenten kopieren (Strg+V) oder die Datei hier hineinziehen.
+      render: markdown
+    validations:
+      required: true

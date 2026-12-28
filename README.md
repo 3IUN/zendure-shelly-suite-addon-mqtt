@@ -98,6 +98,22 @@ und öffnet den Assistenten.
 Später ist `http://<host>:8790/` der **Konfigurator**: Geräte-Status,
 dryRun-Schalter (einzeln oder alle), Log.
 
+## Hilfe & Bug melden
+
+Unten im Einrichtungsassistenten steht der Bereich **Hilfe & Bug melden**:
+
+1. Kurz beschreiben, was passiert ist (und was du erwartet hast), Log-Umfang wählen.
+2. **Bericht erstellen** – der Bericht enthält Version, Git-Branch/Commit, System, Geräte mit Report-Status (fehlende Werte) und einen Log-Ausschnitt. Passwörter und Tokens sind geschwärzt, Seriennummern auf die letzten 4 Zeichen gekürzt. Bitte vor dem Posten kurz durchsehen.
+3. **Kopieren**, **Als Datei speichern** oder **Auf GitHub melden** (öffnet das Bug-Formular, der Bericht liegt in der Zwischenablage). **Nur Log herunterladen** lädt den Log-Ausschnitt als Textdatei.
+
+Der Bericht ist auch direkt abrufbar: `http://<host>:8790/api/diagnostics` (Parameter `mode=issues|all`, `minutes=N`, `n=Zeilen`, `section=log`, `download=1`).
+
+Die Fußzeile des Assistenten zeigt Version, Branch und Commit (z. B. `v0.2.0-alpha.17 · main@452d582`). Steht der Klon nicht auf `main`, erscheint eine Warnung – `install.sh` warnt ebenfalls. Neue Versionen erscheinen nur auf `main`:
+
+```
+git checkout main && git pull && ./install.sh
+```
+
 ## Gerät im Controller eintragen
 
 Die Bridge-Geräte müssen im Controller mit **Host, Port und Namen** eingetragen

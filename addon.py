@@ -101,6 +101,199 @@ def log(msg):
         pass
 
 
+# --------------------------------------------------------------------------- #
+#  Build-Info (Branch/Commit) + Diagnosebericht fuer Bug-Meldungen
+# --------------------------------------------------------------------------- #
+START_TS = time.time()
+BUILD_INFO_FILE = os.path.join(APP_DIR, "build_info.json")
+GITHUB_REPO = "3IUN/zendure-shelly-suite-addon-mqtt"
+MAIN_BRANCH = "main"
+
+def _git_out(args, cwd):
+    try:
+        r = subprocess.run(["git", "-c", "safe.directory=*"] + args, cwd=cwd, capture_output=True,
+                           text=True, timeout=4)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+def build_info():
+    """Woher stammt der laufende Stand? {source, branch, commit, date, dirty, version}.
+    1) .git neben addon.py (Betrieb direkt im Klon)  2) build_info.json (von install.sh geschrieben, nur wenn
+    die Version passt)  3) unbekannt (z. B. Release-Zip)."""
+    if os.path.exists(os.path.join(APP_DIR, ".git")):
+        br = _git_out(["rev-parse", "--abbrev-ref", "HEAD"], APP_DIR)
+        if br:
+            return {"source": "git", "branch": br, "commit": _git_out(["rev-parse", "--short", "HEAD"], APP_DIR),
+                    "date": _git_out(["log", "-1", "--format=%cs"], APP_DIR),
+                    "dirty": bool(_git_out(["status", "--porcelain", "--untracked-files=no"], APP_DIR))}
+    try:
+        with open(BUILD_INFO_FILE, "r", encoding="utf-8") as f:
+            j = json.load(f)
+        if j.get("version") == APP_VERSION:
+            j["source"] = j.get("source", "install.sh")
+            return j
+    except Exception:
+        pass
+    return {"source": "unbekannt", "branch": "", "commit": "", "date": ""}
+
+def branch_warning(info=None):
+    info = info or build_info()
+    br = info.get("branch") or ""
+    if br and br != MAIN_BRANCH:
+        return ("Dieser Stand stammt vom Git-Branch '%s', nicht von '%s'. Neue Versionen erscheinen nur auf '%s': "
+                "im Klon-Ordner 'git checkout %s && git pull && ./install.sh' ausfuehren."
+                % (br, MAIN_BRANCH, MAIN_BRANCH, MAIN_BRANCH))
+    return ""
+
+def _secret_values():
+    vals = set()
+    def walk(o, key=""):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                walk(v, str(k).lower())
+        elif isinstance(o, str):
+            if o and len(o) >= 4 and any(t in key for t in ("pass", "token", "secret", "apptoken", "key")):
+                vals.add(o)
+    walk(CONFIG)
+    return vals
+
+def redact(text):
+    """Passwoerter/Tokens aus der Config und Seriennummern (bis auf die letzten 4 Zeichen) schwaerzen,
+    Home-Verzeichnis kuerzen."""
+    t = str(text)
+    for v in sorted(_secret_values(), key=len, reverse=True):
+        t = t.replace(v, "***")
+    for d in CONFIG.get("devices", []):
+        sn = d.get("sn") or ""
+        if len(sn) > 6:
+            t = t.replace(sn, "***" + sn[-4:])
+    for st in list(STATE.values()):
+        sn = st.get("sn") or ""
+        if isinstance(sn, str) and len(sn) > 6:
+            t = t.replace(sn, "***" + sn[-4:])
+    try:
+        home = os.path.expanduser("~")
+        if len(home) > 3:
+            t = t.replace(home, "~")
+    except Exception:
+        pass
+    return t
+
+_LOG_INTERESTING = re.compile(r"fehler|error|warn|traceback|exception|503|502|veraltet|timeout|getrennt|disconnect|"
+                              r"unvollst|verweiger|refused|abgelehnt|fehlgeschlagen|nicht erreichbar|neu gestartet|startet",
+                              re.I)
+
+def _read_log_lines(max_lines=3000):
+    """Letzte Logzeilen: bevorzugt aus der Logdatei (laenger), sonst aus dem Speicher."""
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            lines = [ln.rstrip("\n") for ln in f.readlines()[-max_lines:]]
+        if lines:
+            return lines
+    except Exception:
+        pass
+    return list(LOGS)
+
+def log_excerpt(mode="issues", minutes=0, n=300):
+    """Log-Ausschnitt: mode 'issues' (nur Auffaelliges), 'all' (letzte n Zeilen); minutes>0 begrenzt auf die letzten Minuten."""
+    lines = _read_log_lines()
+    if minutes and minutes > 0:
+        now = time.time()
+        keep = []
+        for ln in lines:
+            m = re.match(r"(?:(\d{4})-(\d\d)-(\d\d) )?(\d\d):(\d\d):(\d\d)", ln)
+            if not m:
+                keep.append(ln)
+                continue
+            if m.group(1):
+                try:
+                    ts = time.mktime((int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                      int(m.group(4)), int(m.group(5)), int(m.group(6)), 0, 0, -1))
+                except Exception:
+                    keep.append(ln)
+                    continue
+                if now - ts <= minutes * 60:
+                    keep.append(ln)
+            else:
+                sod = int(m.group(4)) * 3600 + int(m.group(5)) * 60 + int(m.group(6))
+                lt = time.localtime(now)
+                cur = lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
+                if (cur - sod) % 86400 <= minutes * 60:
+                    keep.append(ln)
+        lines = keep
+    if mode == "issues":
+        # Auffaelliges mit je 1 Zeile Kontext davor
+        idx = set()
+        for i, ln in enumerate(lines):
+            if _LOG_INTERESTING.search(ln):
+                idx.update((i - 1, i))
+        lines = [lines[i] for i in sorted(idx) if 0 <= i < len(lines)]
+    return lines[-max(10, min(int(n or 300), 3000)):]
+
+def build_diagnostics(mode="issues", minutes=0, n=300, with_log=True):
+    info = build_info()
+    out = []
+    out.append("### Diagnose Zendure MQTT Add-on")
+    out.append("")
+    out.append("- Version: `%s`" % APP_VERSION)
+    src = info.get("source", "?")
+    if info.get("branch"):
+        out.append("- Stand: Branch `%s`, Commit `%s` (%s)%s, Quelle: %s" % (
+            info.get("branch"), info.get("commit") or "?", info.get("date") or "?",
+            ", lokal geaendert" if info.get("dirty") else "", src))
+    else:
+        out.append("- Stand: Branch/Commit unbekannt (Quelle: %s)" % src)
+    w = branch_warning(info)
+    if w:
+        out.append("- **WARNUNG:** " + w)
+    out.append("- Installiert in: `%s`" % redact(APP_DIR))
+    up = int(time.time() - START_TS)
+    out.append("- Dienst laeuft seit: %s (%dd %02dh %02dm)" % (
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(START_TS)), up // 86400, up % 86400 // 3600, up % 3600 // 60))
+    try:
+        from importlib.metadata import version as _pkgver
+        pv = _pkgver("paho-mqtt") if mqtt else "nicht installiert"
+    except Exception:
+        pv = "?"
+    out.append("- System: %s %s, Python %s, paho-mqtt %s" % (platform.system(), platform.release(),
+                                                          platform.python_version(), pv))
+    out.append("- Ports: Bridge %s, UI %s; MQTT verbunden: %s" % (
+        RUNTIME.get("bridge_port"), RUNTIME.get("ui_port"), "ja" if MQTT_CONNECTED else "nein"))
+    br = CONFIG.get("broker") or {}
+    out.append("- Broker: `%s:%s`, Benutzer gesetzt: %s" % (br.get("host", "?"), br.get("port", "?"),
+                                                           "ja" if br.get("user") else "nein"))
+    out.append("- stale_after_s: %s, Zaehler: %s" % (CONFIG.get("stale_after_s", STALE_AFTER_DEFAULT), json.dumps(STATS)))
+    out.append("")
+    out.append("#### Geraete")
+    devs = CONFIG.get("devices", [])
+    if not devs:
+        out.append("(keine konfiguriert)")
+    for d in devs:
+        name = d.get("name", "?")
+        st = state_for(name)
+        props = dict(st.get("props") or {})
+        age = round(time.time() - st["ts"]) if st.get("ts") else None
+        miss = [k for k in ("electricLevel", "acMode", "socLimit") if props.get(k) is None]
+        out.append("- **%s**: Art `%s`, Produkt `%s`, dryRun %s, SN %s, Report-Alter %s, Werte: electricLevel=%s acMode=%s socLimit=%s%s" % (
+            name, device_kind(d), d.get("product", "?"), "an" if d.get("dryRun", True) else "aus",
+            ("***" + st["sn"][-4:]) if st.get("sn") else "FEHLT",
+            ("%d s" % age) if age is not None else "noch keiner",
+            props.get("electricLevel"), props.get("acMode"), props.get("socLimit"),
+            ("; fehlt roh: " + ", ".join(miss)) if miss else ""))
+    if with_log:
+        lines = log_excerpt(mode, minutes, n)
+        out.append("")
+        label = "nur Auffaelliges" if mode == "issues" else "letzte Zeilen"
+        if minutes:
+            label += ", letzte %d min" % minutes
+        out.append("#### Log (%s, %d Zeilen)" % (label, len(lines)))
+        out.append("```")
+        out.extend(lines or ["(keine passenden Zeilen)"])
+        out.append("```")
+    return redact("\n".join(out)) + "\n"
+
+
 def load_config():
     global CONFIG
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -1784,6 +1977,17 @@ class UIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _text(self, code, text, filename=None):
+        b = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        if filename:
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
     def _html(self, text):
         b = text.encode("utf-8")
         self.send_response(200)
@@ -1809,6 +2013,8 @@ class UIHandler(BaseHTTPRequestHandler):
             cfg["zendure"] = {"apptoken_set": bool(tok)}
             return self._json(200, {"setup_done": CONFIG.get("setup_done", False), "config": cfg,
                                     "version": APP_VERSION,
+                                    "build": build_info(), "branch_warning": branch_warning(),
+                                    "repo": GITHUB_REPO,
                                     "chef": os.path.expanduser("~")})
         if path == "api/checks":
             return self._json(200, {"checks": sys_checks(), "suite": suite_check(),
@@ -1820,6 +2026,23 @@ class UIHandler(BaseHTTPRequestHandler):
             if m:
                 n = int(m.group(1))
             return self._json(200, {"lines": LOGS[n:], "next": len(LOGS)})
+        if path == "api/diagnostics":
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            def qi(name, default):
+                m = re.search(name + r"=(\d+)", q)
+                return int(m.group(1)) if m else default
+            mode = "all" if "mode=all" in q else "issues"
+            minutes = qi("minutes", 0)
+            n = qi("n", 300)
+            only_log = "section=log" in q
+            if only_log:
+                lines = log_excerpt(mode, minutes, n)
+                body = redact("\n".join(lines) + "\n")
+            else:
+                body = build_diagnostics(mode, minutes, n)
+            ext = "txt" if only_log else "md"
+            fn = "zendure-addon-%s-%s.%s" % ("log" if only_log else "diagnose", time.strftime("%Y%m%d-%H%M%S"), ext)
+            return self._text(200, body, fn if "download=1" in q else None)
         if path == "api/status":
             devs = []
             for d in CONFIG.get("devices", []):
@@ -2017,7 +2240,12 @@ def main():
         ui["password"] = secrets.token_urlsafe(9)
         save_config()
         log("UI-Login: %s / %s   (bitte merken - steht auch in addon_config.json)" % (ui.get("user") or "admin", ui["password"]))
-    log("Zendure MQTT Add-on startet (UI %d, Bridge %d)" % (ui_port, br_port))
+    _bi = build_info()
+    log("Zendure MQTT Add-on %s startet (UI %d, Bridge %d)%s" % (
+        APP_VERSION, ui_port, br_port,
+        (", Branch %s @ %s" % (_bi.get("branch"), _bi.get("commit"))) if _bi.get("branch") else ""))
+    if branch_warning(_bi):
+        log("WARNUNG: " + branch_warning(_bi))
     serve(br_port, FacadeHandler)
     if mqtt is not None and CONFIG.get("devices"):
         mqtt_start()

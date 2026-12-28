@@ -30,6 +30,9 @@
   input[type=text], input[type=password], input[type=number] {
      background:#0d151d; border:1px solid var(--line); color:var(--fg);
      padding:8px 10px; border-radius:8px; font-size:14px; min-width: 260px; }
+  textarea, select { background:#0d151d; border:1px solid var(--line); color:var(--fg);
+     padding:8px 10px; border-radius:8px; font-size:14px; width:100%; box-sizing:border-box; }
+  select { width:auto; min-width:260px; }
   table { width:100%; border-collapse: collapse; margin-top: 10px; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-size:14px; }
   th { color: var(--mut); font-weight: 500; }
@@ -173,6 +176,35 @@
   <div class="card">
     <h2>Log</h2>
     <pre id="logbox"></pre>
+  </div>
+
+  <div class="card" id="bugCard">
+    <h2>Hilfe &amp; Bug melden</h2>
+    <p>Erzeugt einen Bericht mit Version, Branch, Geräten, Report-Status und Log-Ausschnitt (Passwörter und Tokens sind geschwärzt, Seriennummern gekürzt). Den Bericht kannst du direkt in ein GitHub-Issue einfügen.</p>
+    <div class="row">
+      <label class="mut" style="display:block;width:100%">Was ist passiert? <span class="bad">*</span>
+        <textarea id="bugWhat" rows="3" placeholder="z. B. Hyper erscheint nicht in der Suite / Sollwert wird halbiert / Report liefert 503"></textarea></label>
+      <label class="mut" style="display:block;width:100%">Was hast du erwartet?
+        <textarea id="bugExpect" rows="2" placeholder="z. B. Gerät sollte online sein und den Sollwert befolgen"></textarea></label>
+      <label class="mut" style="display:block;width:100%">Wie kann man es nachstellen? (optional)
+        <textarea id="bugSteps" rows="2" placeholder="Schritte, seit wann, was wurde zuletzt geändert/aktualisiert"></textarea></label>
+      <label class="mut">Log-Umfang
+        <select id="bugLog">
+          <option value="issues|0|300">nur Auffälliges (Fehler/Warnungen)</option>
+          <option value="all|15|300">alles der letzten 15 Minuten</option>
+          <option value="all|60|600">alles der letzten Stunde</option>
+          <option value="all|0|300">letzte 300 Zeilen</option>
+        </select></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="bugBuild()">Bericht erstellen</button>
+      <button class="sec" onclick="bugCopy()">Kopieren</button>
+      <button class="sec" onclick="bugDownload()">Als Datei speichern</button>
+      <button class="sec" onclick="bugGithub()">Auf GitHub melden</button>
+      <button class="sec" onclick="logDownload()">Nur Log herunterladen</button>
+    </div>
+    <div class="msg" id="bugMsg"></div>
+    <textarea id="bugOut" rows="10" readonly style="display:none;margin-top:8px;font-family:monospace;font-size:12px"></textarea>
   </div>
 
   <div class="sub" id="versionLine" style="text-align:center;margin:6px 0 18px"></div>
@@ -537,10 +569,86 @@ async function pollLog(){
   } catch(e){}
 }
 
+
+// ---- Bug melden / Diagnose ----------------------------------------------
+function bugLogParams(){
+  const [mode, minutes, n] = $('bugLog').value.split('|');
+  return 'mode='+mode+'&minutes='+minutes+'&n='+n;
+}
+async function bugText(path){
+  const r = await fetch(path);
+  if (!r.ok) throw new Error('HTTP '+r.status);
+  return await r.text();
+}
+async function bugBuild(){
+  const what = $('bugWhat').value.trim();
+  if (!what){ $('bugMsg').textContent = 'Bitte kurz beschreiben, was passiert ist.'; $('bugWhat').focus(); return null; }
+  try {
+    const diag = await bugText('api/diagnostics?'+bugLogParams());
+    const txt = '### Was ist passiert?\n' + what + '\n\n'
+      + '### Was habe ich erwartet?\n' + ($('bugExpect').value.trim() || '-') + '\n\n'
+      + '### Nachstellen / Hintergrund\n' + ($('bugSteps').value.trim() || '-') + '\n\n'
+      + diag;
+    const out = $('bugOut'); out.value = txt; out.style.display = 'block';
+    $('bugMsg').textContent = 'Bericht erstellt. Bitte kurz durchsehen, bevor du ihn postest.';
+    return txt;
+  } catch(e){ $('bugMsg').textContent = 'Fehler: '+e.message; return null; }
+}
+function copyText(text){
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  // http im LAN ist kein "secure context" -> Fallback ueber markiertes Textfeld
+  return new Promise((res, rej)=>{
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch(e){}
+    document.body.removeChild(ta); ok ? res() : rej(new Error('Kopieren nicht möglich - Text im Feld markieren und Strg+C'));
+  });
+}
+async function bugCopy(){
+  const t = $('bugOut').value || await bugBuild(); if (!t) return;
+  try { await copyText(t); $('bugMsg').textContent = '✔ In die Zwischenablage kopiert.'; }
+  catch(e){ $('bugMsg').textContent = e.message; $('bugOut').select(); }
+}
+function saveBlob(name, text){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type:'text/plain;charset=utf-8'}));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+async function bugDownload(){
+  const t = $('bugOut').value || await bugBuild(); if (!t) return;
+  saveBlob('zendure-addon-bugreport-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.md', t);
+}
+function logDownload(){
+  window.location = 'api/diagnostics?section=log&download=1&'+bugLogParams();
+}
+async function bugGithub(){
+  const t = $('bugOut').value || await bugBuild(); if (!t) return;
+  let copied = false;
+  try { await copyText(t); copied = true; } catch(e){}
+  const repo = (BS && BS.repo) || '3IUN/zendure-shelly-suite-addon-mqtt';
+  const title = encodeURIComponent('[Bug] ' + $('bugWhat').value.trim().split('\n')[0].slice(0, 80));
+  const ver = encodeURIComponent((BS && BS.version) || '');
+  window.open('https://github.com/'+repo+'/issues/new?template=bug_report.yml&title='+title+'&version='+ver, '_blank', 'noopener');
+  $('bugMsg').textContent = copied
+    ? '✔ Bericht kopiert. GitHub wurde geöffnet: Im Feld „Diagnose“ einfügen (Strg+V).'
+    : 'GitHub geöffnet. Bericht bitte mit „Kopieren“ oder „Als Datei speichern“ anhängen.';
+}
+
 async function boot(){
   try {
     BS = await api('api/bootstrap');
-    if (BS && BS.version) $('versionLine').textContent = 'Add-on v' + BS.version;
+    if (BS && BS.version) {
+      const b = BS.build || {};
+      let t = 'Add-on v' + BS.version;
+      if (b.branch) t += ' · ' + b.branch + '@' + (b.commit || '?');
+      $('versionLine').textContent = t;
+      if (BS.branch_warning) {
+        const w = document.createElement('div');
+        w.className = 'bad'; w.style.marginTop = '6px'; w.textContent = '⚠ ' + BS.branch_warning;
+        $('versionLine').appendChild(w);
+      }
+    }
     if (BS.setup_done) { await showConfigView(); }
     else { goto(1); await loadChecks(); }
   } catch(e){

@@ -40,11 +40,35 @@ $USER_REAL ALL=(root) NOPASSWD: $HELPER
 EOF
 chmod 0440 /etc/sudoers.d/zendure-addon-mqtt
 
+# Stand des Quell-Klons feststellen (Branch/Commit); Warnung, wenn nicht 'main'
+GIT_BRANCH=""; GIT_COMMIT=""; GIT_DATE=""
+if [ -e "$SRC/.git" ] && command -v git >/dev/null 2>&1; then
+  GIT_BRANCH="$(git -c safe.directory='*' -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  GIT_COMMIT="$(git -c safe.directory='*' -C "$SRC" rev-parse --short HEAD 2>/dev/null || true)"
+  GIT_DATE="$(git -c safe.directory='*' -C "$SRC" log -1 --format=%cs 2>/dev/null || true)"
+  if [ -n "$GIT_BRANCH" ] && [ "$GIT_BRANCH" != "main" ]; then
+    echo
+    echo "!!! WARNUNG: Der Klon steht auf dem Branch '$GIT_BRANCH', nicht auf 'main'."
+    echo "!!! Neue Versionen erscheinen nur auf 'main'. Empfohlen:"
+    echo "!!!   git checkout main && git pull && ./install.sh"
+    echo
+  fi
+fi
+
 echo "==> Add-on nach $TARGET kopieren"
 install -d -o "$USER_REAL" "$TARGET"
 for f in addon.py wizard.html README.md LICENSE .gitignore; do
   [ -f "$SRC/$f" ] && install -m 0644 -o "$USER_REAL" "$SRC/$f" "$TARGET/$f"
 done
+
+# Build-Info fuer die Anzeige im Add-on (der Installationsordner hat kein .git)
+APP_VER="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$SRC/addon.py" | head -1)"
+python3 - "$TARGET/build_info.json" "$APP_VER" "$GIT_BRANCH" "$GIT_COMMIT" "$GIT_DATE" <<'BIEOF'
+import json, sys
+p, ver, br, co, dt = sys.argv[1:6]
+json.dump({"version": ver, "source": "install.sh", "branch": br, "commit": co, "date": dt}, open(p, "w"))
+BIEOF
+chown "$USER_REAL" "$TARGET/build_info.json"
 
 # UI-Login (Basic Auth) einmalig anlegen, falls noch keine Config da ist
 if [ ! -f "$TARGET/addon_config.json" ]; then

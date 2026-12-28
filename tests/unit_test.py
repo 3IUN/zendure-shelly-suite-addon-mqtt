@@ -437,5 +437,38 @@ finally:
     m.STATE.clear()
     m.CONFIG["devices"] = []
 
+# ---------- Diagnose / Bug-Bericht / Build-Info ----------
+m.CONFIG = {"devices": [{"name": "Susi", "product": "Hyper 2000", "dryRun": False, "sn": "EE1BHNDWN350012", "kind": "hyper"}],
+            "bridge_port": 8090, "ui": {"user": "admin", "password": "GeheimPW123"},
+            "broker": {"host": "192.168.3.35", "port": 1883, "user": "u", "password": "BrokerPW999"},
+            "zendure": {"apptoken": "TOKENabcdef123456"}}
+m.STATE.clear()
+m.STATE["Susi"] = {"sn": "EE1BHNDWN350012", "props": {"electricLevel": 85, "acMode": 2}, "ts": __import__("time").time() - 7}
+m.LOGS[:] = ["10:00:00 MQTT verbunden", "10:00:01 UI-Login: admin / GeheimPW123", "10:00:02 Susi: Report 503 unvollstaendig",
+             "10:00:03 alles ok", "10:00:04 Gerät EE1BHNDWN350012 antwortet"]
+_orig_rl = m._read_log_lines
+m._read_log_lines = lambda max_lines=3000: list(m.LOGS)
+diag = m.build_diagnostics("issues", 0, 300)
+check("Diagnose: Version steht drin", m.APP_VERSION in diag)
+check("Diagnose: Passwoerter/Token geschwaerzt", "GeheimPW123" not in diag and "BrokerPW999" not in diag and "TOKENabcdef123456" not in diag)
+check("Diagnose: SN gekuerzt", "EE1BHNDWN350012" not in diag and "***0012" in diag)
+check("Diagnose: Geraetezeile mit Art/Report-Alter", "**Susi**" in diag and "Art `hyper`" in diag and "Report-Alter" in diag and "socLimit=None" in diag)
+check("Diagnose: nur Auffaelliges enthaelt 503-Zeile, nicht 'alles ok'", "Report 503 unvollstaendig" in diag and "alles ok" not in diag)
+alll = m.log_excerpt("all", 0, 300)
+check("Log-Ausschnitt 'all' liefert alle Zeilen", len(alll) == 5)
+m._read_log_lines = _orig_rl
+bi_warn = m.branch_warning({"branch": "fix/report-503-502", "commit": "4e660ce"})
+check("Branch-Warnung bei != main", "main" in bi_warn and "fix/report-503-502" in bi_warn and "git checkout main" in bi_warn)
+check("Keine Warnung auf main / unbekannt", m.branch_warning({"branch": "main"}) == "" and m.branch_warning({"branch": ""}) == "")
+# build_info.json nur bei passender Version
+_tmp = tempfile.mkdtemp(); _old = m.BUILD_INFO_FILE; _old_dir = m.APP_DIR
+m.APP_DIR = _tmp; m.BUILD_INFO_FILE = os.path.join(_tmp, "build_info.json")
+json.dump({"version": m.APP_VERSION, "branch": "main", "commit": "abc1234", "date": "2026-12-28"}, open(m.BUILD_INFO_FILE, "w"))
+check("build_info aus build_info.json", m.build_info().get("commit") == "abc1234")
+json.dump({"version": "0.0.1", "branch": "main", "commit": "old"}, open(m.BUILD_INFO_FILE, "w"))
+check("build_info ignoriert veraltete Datei (andere Version)", m.build_info().get("source") == "unbekannt")
+m.APP_DIR = _old_dir; m.BUILD_INFO_FILE = _old
+m.STATE.clear(); m.CONFIG["devices"] = []
+
 print("\nERGEBNIS:", "OK" if ok else "FAIL")
 sys.exit(0 if ok else 1)

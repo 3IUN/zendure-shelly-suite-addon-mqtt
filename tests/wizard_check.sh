@@ -31,10 +31,10 @@ DOM="$("$CH" --headless=new --disable-gpu --no-sandbox --virtual-time-budget=400
 kill "$(cat "$TMP/pid" 2>/dev/null)" 2>/dev/null || true
 rm -rf "$TMP"
 
-echo "$DOM" | grep -q 'class="card step" id="step1"' || { echo "FAIL: step1 nicht sichtbar"; exit 1; }
-echo "$DOM" | grep -q 'class="card step hidden" id="step2"' || { echo "FAIL: step2 sichtbar -> JS laeuft nicht"; exit 1; }
-if echo "$DOM" | grep -q 'id="suiteState" class="msg">prüfe'; then
+grep -q 'class="card step" id="step1"' <<<"$DOM" || { echo "FAIL: step1 nicht sichtbar"; exit 1; }
+grep -q 'class="card step hidden" id="step2"' <<<"$DOM" || { echo "FAIL: step2 sichtbar -> JS laeuft nicht"; exit 1; }
+if grep -q 'id="suiteState" class="msg">prüfe' <<<"$DOM"; then
   echo "FAIL: suiteState blieb bei 'pruefe ...' (JS lief nicht)"; exit 1
 fi
-echo "$DOM" | grep -q 'Add-on v' || { echo "FAIL: Version wird im Assistenten nicht angezeigt"; exit 1; }
+grep -q 'Add-on v' <<<"$DOM" || { echo "FAIL: Version wird im Assistenten nicht angezeigt"; exit 1; }
 echo "OK  Wizard-DOM (JS laeuft, Steps geschaltet, Check geschrieben, Version angezeigt)"
