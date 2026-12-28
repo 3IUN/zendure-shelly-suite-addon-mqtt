@@ -86,6 +86,29 @@ foreach ($f in @("addon.py", "wizard.html", "README.md", "LICENSE")) {
   if (Test-Path $src) { Copy-Item $src (Join-Path $Target $f) -Force }
 }
 
+# Stand des Quell-Klons (Branch/Commit) feststellen, bei Nicht-main warnen, fuer die Anzeige im Add-on speichern
+$gitBranch = ""; $gitCommit = ""; $gitDate = ""
+if ((Test-Path (Join-Path $Src ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+  try {
+    $gitBranch = (& git -c safe.directory=* -C $Src rev-parse --abbrev-ref HEAD 2>$null | Out-String).Trim()
+    $gitCommit = (& git -c safe.directory=* -C $Src rev-parse --short HEAD 2>$null | Out-String).Trim()
+    $gitDate   = (& git -c safe.directory=* -C $Src log -1 --format=%cs 2>$null | Out-String).Trim()
+  } catch { }
+  if ($gitBranch -and $gitBranch -ne "main") {
+    Write-Host ""
+    Write-Host "!!! WARNUNG: Der Klon steht auf dem Branch '$gitBranch', nicht auf 'main'." -ForegroundColor Yellow
+    Write-Host "!!! Neue Versionen erscheinen nur auf 'main'. Empfohlen:" -ForegroundColor Yellow
+    Write-Host "!!!   git checkout main; git pull; .\install.ps1" -ForegroundColor Yellow
+    Write-Host ""
+  }
+}
+$appVer = ""
+$verLine = Select-String -Path (Join-Path $Src "addon.py") -Pattern '^APP_VERSION = "(.*)"' | Select-Object -First 1
+if ($verLine) { $appVer = $verLine.Matches[0].Groups[1].Value }
+$bi = @{ version = $appVer; source = "install.ps1"; branch = $gitBranch; commit = $gitCommit; date = $gitDate } | ConvertTo-Json -Compress
+# UTF-8 ohne BOM (Python json.load verträgt kein BOM)
+[System.IO.File]::WriteAllText((Join-Path $Target "build_info.json"), $bi, (New-Object System.Text.UTF8Encoding($false)))
+
 Write-Host "==> UI-Login (Basic Auth)"
 $cfgPath = Join-Path $Target "addon_config.json"
 $uiPw = ""

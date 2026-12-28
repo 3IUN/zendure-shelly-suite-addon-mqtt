@@ -38,7 +38,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(APP_DIR, "addon_config.json")
 WIZARD_FILE = os.path.join(APP_DIR, "wizard.html")
 IS_WIN = platform.system().lower().startswith("win")
-APP_VERSION = "0.2.0-alpha.17"
+APP_VERSION = "0.2.0-alpha.18"
 
 DEFAULT_CONFIG = {
     "setup_done": False,
@@ -128,7 +128,7 @@ def build_info():
                     "date": _git_out(["log", "-1", "--format=%cs"], APP_DIR),
                     "dirty": bool(_git_out(["status", "--porcelain", "--untracked-files=no"], APP_DIR))}
     try:
-        with open(BUILD_INFO_FILE, "r", encoding="utf-8") as f:
+        with open(BUILD_INFO_FILE, "r", encoding="utf-8-sig") as f:
             j = json.load(f)
         if j.get("version") == APP_VERSION:
             j["source"] = j.get("source", "install.sh")
