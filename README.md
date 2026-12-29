@@ -108,7 +108,7 @@ Unten im Einrichtungsassistenten steht der Bereich **Hilfe & Bug melden**:
 
 Der Bericht ist auch direkt abrufbar: `http://<host>:8790/api/diagnostics` (Parameter `mode=issues|all`, `minutes=N`, `n=Zeilen`, `section=log`, `download=1`).
 
-Die Fußzeile des Assistenten zeigt Version, Branch und Commit (z. B. `v0.3.0-alpha.1 · main@abc1234`). Steht der Klon nicht auf `main`, erscheint eine Warnung – `install.sh` warnt ebenfalls. Neue Versionen erscheinen nur auf `main`:
+Die Fußzeile des Assistenten zeigt Version, Branch und Commit (z. B. `v0.3.0-alpha.2 · main@abc1234`). Steht der Klon nicht auf `main`, erscheint eine Warnung – `install.sh` warnt ebenfalls. Neue Versionen erscheinen nur auf `main`:
 
 ```
 git checkout main && git pull && ./install.sh
