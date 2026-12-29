@@ -165,7 +165,13 @@ Zendure-HA (V2: `devices/hyper2000.py`, `aio2400.py`, `ace1500.py`, `hub2000.py`
 
 Alle Befehle tragen `messageId`, `timestamp`, `deviceId`. Typ über `prodkey`/`product`
 (überschreibbar mit `"kind": "hyper|aio|ace|hub|solarflow"`).
-Hyper: `autoModel != 0` im Report → automatisch `autoModel: 0` (bei dryRun nur geloggt).
+Hyper: `autoModel != 0` im Report → automatisch `autoModel: 0` (bei dryRun nur geloggt). Ausnahme: Läuft das eigene
+Geräteprogramm (Laden/Entladen per `deviceAutomation`, `autoModel 8`), wird es nicht zurückgesetzt; eine fremde
+Automatik (z. B. 9) schon.
+Befehlsablauf: Das Gerät quittiert Befehle mit `function/invoke/reply` bzw. `properties/write/reply`. Der Add-on wartet
+bis zu 2 s darauf (nur bei Geräten, die schon einmal quittiert haben). Meldet das Gerät `success: 0`, antwortet der
+Add-on mit 502 und wiederholt den Befehl nicht. Fehlt die Quittung, bleibt es bei 200 mit Hinweis, und der Befehl wird
+einmal wiederholt. Ohne PUBACK des Brokers (5 s) gilt der Befehl als nicht gesendet (502).
 Die vom Add-on an den Controller übergebenen Limits (`maxOutput`/`maxInputPower`) kommen aus der
 Modell-Tabelle (z. B. SF800Pro2 800/1000, Hyper 1200/1200, Hub 1200/0).
 
@@ -270,6 +276,7 @@ exponieren (kein Port-Forwarding auf 8790/8090).
 ./tests/wizard_check.sh     # JS-Syntax + Headless-Chromium: Assistent laedt, Steps schalten, Check schreibt
 python3 tests/mdns_test.py  # mDNS-Suche mit Mock-Responder (_mqtt._tcp)
 python3 tests/unit_test.py   # Logik-Tests (Teil-Writes, hemsState, dryRun-autoModel, broker_conf, Ports)
+python3 tests/mqtt_loop_test.py   # MQTT-Netzwerk-Thread wie paho: keine Blockade in Callbacks, PUBACK, Wiederholung, Quittung, success
 ```
 (Headless-Teil wird uebersprungen, wenn kein chromium installiert ist.)
 

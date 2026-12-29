@@ -183,18 +183,18 @@ check("solarflow passthrough smartMode/acMode1", p.get("smartMode") == 1 and p.g
 
 # ---------- hemsState erst nach Erfolg (hemsep) ----------
 calls = []
-m._publish_cmd = lambda dd, tail, cmd_: (calls.append((tail, cmd_)), (False, "x"))[1]
+m._publish_cmd = lambda dd, tail, cmd_, **kw: (calls.append((tail, cmd_)), (False, "x"))[1]
 d2 = {"name": "h2", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D", "hyper_proto": "hemsep"}
 m.mqtt_send_power(d2, 100)
 check("hemsUp bleibt False bei Fehler", not d2.get("_hemsUp"))
-m._publish_cmd = lambda dd, tail, cmd_: (calls.append((tail, cmd_)), (True, "t"))[1]
+m._publish_cmd = lambda dd, tail, cmd_, **kw: (calls.append((tail, cmd_)), (True, "t"))[1]
 d3 = {"name": "h3", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D", "hyper_proto": "hemsep"}
 m.mqtt_send_power(d3, 100)
 check("hemsUp True nach Erfolg", bool(d3.get("_hemsUp")))
 
 # ---------- dryRun: autoModel-Reset wird nicht gesendet ----------
 sent2 = []
-m._publish_cmd = lambda dd, tail, cmd_: (sent2.append((tail, cmd_)), (True, "t"))[1]
+m._publish_cmd = lambda dd, tail, cmd_, **kw: (sent2.append((tail, cmd_)), (True, "t"))[1]
 m.CONFIG["devices"] = [{"name": "h", "dryRun": True, "prodkey": "gDa3tb", "deviceId": "D"}]
 msg = types.SimpleNamespace(topic="/gDa3tb/D/properties/report",
                             payload=json.dumps({"sn": "S", "properties": {"autoModel": 8}}).encode())
@@ -207,7 +207,7 @@ check("scharf: autoModel-Reset gesendet", any("autoModel" in str(c) for _, c in 
 # ---------- aktiver getAll-Poll: properties/read mit getAll (wie zendure_ha) ----------
 ga = []
 orig_pub_cmd = m._publish_cmd
-m._publish_cmd = lambda dd, tail, cmd_: (ga.append((tail, cmd_)), (True, "t"))[1]
+m._publish_cmd = lambda dd, tail, cmd_, **kw: (ga.append((tail, cmd_)), (True, "t"))[1]
 dg = {"name": "hg", "dryRun": False, "prodkey": "gDa3tb", "deviceId": "D"}
 try:
     m._request_getAll(dg)

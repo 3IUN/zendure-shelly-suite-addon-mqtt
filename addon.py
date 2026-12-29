@@ -484,6 +484,27 @@ def _subscribe_topics():
     return topics or ["#"]
 
 
+# paho ruft on_message/on_connect im EINEN Netzwerk-Thread auf; derselbe Thread verarbeitet auch das PUBACK.
+# In diesen Callbacks darf deshalb nie auf das PUBACK gewartet werden (blockiert den Empfang für die ganze
+# Wartezeit, ohne Fehler). Das PUBACK kommt dort über on_publish.
+_CB = threading.local()
+
+
+def _mqtt_callback(fn):
+    """Markiert den Aufruf als MQTT-Callback (Netzwerk-Thread): _publish_cmd wartet dort nicht auf das PUBACK."""
+    def wrapper(*a, **kw):
+        prev = getattr(_CB, "active", False)
+        _CB.active = True
+        try:
+            return fn(*a, **kw)
+        finally:
+            _CB.active = prev
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
+@_mqtt_callback
 def on_mqtt_connect(client, userdata, flags, rc, *args):
     global MQTT_CONNECTED
     if _rc_value(rc) == 0:
@@ -546,6 +567,7 @@ def _find_bound_ace(hub):
     return None
 
 
+@_mqtt_callback
 def on_mqtt_message(client, userdata, msg):
     try:
         topic = msg.topic
@@ -590,6 +612,11 @@ def on_mqtt_message(client, userdata, msg):
             return
         if sub in ("function/invoke/reply", "properties/write/reply"):
             mid = _mid(payload.get("messageId"))
+            if _reply_rejected(payload):
+                _pending_reject(mid, sub)
+                d["_ackSeen"] = True     # das Geraet antwortet (auch mit Ablehnung)
+                log("%s: Befehl ABGELEHNT (success %s, messageId %s)" % (d["name"], payload.get("success"), mid))
+                return
             if _pending_ack(mid, sub) or (mid is not None and mid == d.get("_lastMsgId")):
                 d["_lastAck"] = time.time()
                 d["_ackSeen"] = True     # Geraet quittiert -> Wartezeit/Retry sind sinnvoll
@@ -647,14 +674,18 @@ def on_mqtt_message(client, userdata, msg):
         if isinstance(props, dict):
             _pending_echo(d, props)
         # Hyper: autoModel != 0 (Geraeteautomatik/Meter) ueberstimmt die Grenzen -> auf 0 setzen
-        if device_kind(d) == "hyper" and isinstance(props, dict) and props.get("autoModel", 0):
+        own_program = (d.get("_daActive") and d.get("hyper_proto") != "hemsep" and props.get("autoModel") == 8) \
+            if isinstance(props, dict) else False
+        # Eigenes Geraeteprogramm (deviceAutomation, autoModel 8) laeuft: nicht zuruecksetzen, sonst greift der
+        # Add-on in seinen eigenen Lade-/Entladebefehl ein. Fremde Automatik (z. B. 9) wird weiter zurueckgesetzt.
+        if device_kind(d) == "hyper" and isinstance(props, dict) and props.get("autoModel", 0) and not own_program:
             now = time.time()
             if now - float(d.get("_autoModelAt", 0)) > 60:
                 d["_autoModelAt"] = now
                 if d.get("dryRun", True):
                     log("[DRYRUN] %s: autoModel waere 0 (war %s) - nicht gesendet" % (d["name"], props.get("autoModel")))
                 else:
-                    _publish_cmd(d, "properties/write", {"properties": {"autoModel": 0}})
+                    _publish_cmd(d, "properties/write", {"properties": {"autoModel": 0}}, ctl=False)
                     log("Hyper %s: autoModel war %s -> auf 0 gesetzt" % (d["name"], props.get("autoModel")))
     except Exception as e:
         log("MQTT message Fehler: %s" % e)
@@ -696,6 +727,7 @@ def mqtt_start():
             c.username_pw_set(b["user"], b.get("password") or None)
         c.on_connect = on_mqtt_connect
         c.on_message = on_mqtt_message
+        c.on_publish = on_mqtt_publish
         c.on_disconnect = on_mqtt_disconnect
         c.connect_async(b["host"], int(b["port"]), keepalive=30)
         c.loop_start()
@@ -726,15 +758,17 @@ ACE_WRITE_INTERVAL = 30
 PENDING = {}
 PENDING_LOCK = threading.Lock()
 PENDING_RETRY_SEC = 8.0   # ohne Geräte-Ack nach dieser Zeit: 1x Re-Send
-PENDING_MAX_TRIES = 2     # Original + 1 Wiederholung
+PENDING_MAX_TRIES = 2     # Sendungen insgesamt: Original + 1 Wiederholung (tries zaehlt die Sendungen, Start 1)
 PENDING_MAX_AGE = 120.0   # aufräumen
+PUBLISH_WAIT_S = 5.0      # max. Wartezeit auf das PUBACK des Brokers (nur AUSSERHALB der MQTT-Callbacks)
+ACK_WAIT_S = 2.0          # max. Wartezeit auf die Geräte-Quittung (nur wenn das Gerät schon einmal quittiert hat)
 
 
-def _pending_register(d, topic, command, msgid):
+def _pending_register(d, topic, command, msgid, mqtt_mid=None):
     with PENDING_LOCK:
         PENDING[msgid] = {"d": d.get("name"), "deviceId": str(d.get("deviceId")),
                           "topic": topic, "cmd": command, "ts": time.time(),
-                          "puback": False, "acked": False, "tries": 0, "ack_by": ""}
+                          "puback": False, "acked": False, "rejected": False, "tries": 1, "mqtt_mid": mqtt_mid, "ack_by": ""}
 
 
 def _mid(v):
@@ -771,6 +805,40 @@ def _pending_echo(d, props):
                 d["_ackSeen"] = True
 
 
+def _pending_reject(messageId, by):
+    """Geraet hat den Befehl mit success 0 abgelehnt: gilt als beantwortet (kein Re-Send), aber nicht als Erfolg."""
+    with PENDING_LOCK:
+        p = PENDING.get(messageId)
+        if p:
+            p["acked"] = True
+            p["rejected"] = True
+            p["ack_by"] = by
+            return True
+    return False
+
+
+def _reply_rejected(payload):
+    """True, wenn die Quittung ausdruecklich success 0/false meldet (fehlendes Feld = nicht abgelehnt)."""
+    v = payload.get("success")
+    if v is None:
+        return False
+    return v in (0, False, "0", "false", "False", "FALSE")
+
+
+def on_mqtt_publish(client, userdata, mid, *args):
+    """paho on_publish (PUBACK vom Broker): Befehl als beim Broker angekommen markieren.
+    Gilt fuer Sendungen aus MQTT-Callbacks, bei denen nicht gewartet werden darf."""
+    with PENDING_LOCK:
+        for p in PENDING.values():
+            if p.get("mqtt_mid") == mid and not p["puback"]:
+                p["puback"] = True
+
+
+def _is_published(res):
+    fn = getattr(res, "is_published", None)
+    return True if fn is None else bool(fn())
+
+
 def _pending_puback(messageId):
     with PENDING_LOCK:
         p = PENDING.get(messageId)
@@ -797,8 +865,12 @@ def device_kind(d):
     return "solarflow"
 
 
-def _publish_cmd(d, topic_tail, command):
-    """JSON-Befehl mit Zendure-Envelope (messageId/timestamp/deviceId) auf iot/<prod>/<dev>/<tail>."""
+def _publish_cmd(d, topic_tail, command, ctl=True):
+    """JSON-Befehl mit Zendure-Envelope (messageId/timestamp/deviceId) auf iot/<prod>/<dev>/<tail>.
+    ctl=False: Hilfsbefehl (z. B. autoModel-Reset), zaehlt nicht als juengster Steuerbefehl und verdraengt
+    daher keine Wiederholung eines noch unquittierten Lade-/Entladebefehls.
+    Aus MQTT-Callbacks wird nie auf das PUBACK gewartet (siehe _CB); sonst wartet der Aufruf die volle Zeit,
+    weil der Netzwerk-Thread das PUBACK erst nach dem Callback lesen kann. Ausserhalb gilt: ohne PUBACK = Fehler."""
     with LOCK:
         c = MQTT_CLIENT
         connected = MQTT_CONNECTED
@@ -811,18 +883,26 @@ def _publish_cmd(d, topic_tail, command):
     command["timestamp"] = int(time.time())
     command["deviceId"] = d.get("deviceId", "")
     d["_lastMsgId"] = mid
-    if topic_tail != "properties/read":
-        d["_ctlMsgId"] = mid      # juengster Steuerbefehl (getAll zaehlt nicht)
+    if ctl and topic_tail != "properties/read":
+        d["_ctlMsgId"] = mid      # juengster Steuerbefehl (getAll und Hilfsbefehle zaehlen nicht)
     topic = "iot/%s/%s/%s" % (d.get("prodkey", ""), d.get("deviceId", ""), topic_tail)
     try:
         # QoS 1: Broker bestaetigt per PUBACK -> Verluste werden erkannt (Surfer #8).
         res = c.publish(topic, json.dumps(command), qos=1)
-        _pending_register(d, topic, command, command["messageId"])
+        _pending_register(d, topic, command, command["messageId"], getattr(res, "mid", None))
+        if getattr(_CB, "active", False):
+            # Netzwerk-Thread: nicht warten. PUBACK kommt ueber on_publish; war es schon da, jetzt nachtragen.
+            if _is_published(res):
+                _pending_puback(command["messageId"])
+            return True, topic
         try:
-            res.wait_for_publish(5.0)
-            _pending_puback(command["messageId"])
+            res.wait_for_publish(PUBLISH_WAIT_S)
         except Exception:
             pass
+        if not _is_published(res):
+            # paho wirft bei Zeitablauf keinen Fehler: ohne diese Pruefung galt "kein PUBACK" als Erfolg.
+            return False, "MQTT-Publish vom Broker nicht bestätigt (Zeitüberschreitung)"
+        _pending_puback(command["messageId"])
     except Exception as e:
         return False, str(e)
     return True, topic
@@ -958,6 +1038,7 @@ def _limits_props(watts):
 
 def _auto_off(d):
     """deviceAutomation 'aus' (autoModel 0) - Standby/Power-off (wie Zendure-HA V2 power_off)."""
+    d["_daActive"] = False
     return _publish_cmd(d, "function/invoke", {
         "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
         "arguments": [{"autoModelProgram": 0,
@@ -973,6 +1054,7 @@ def _ace_is_paired(d):
 
 
 def _da(d, program, value, auto_model):
+    d["_daActive"] = bool(program)     # eigenes Geraeteprogramm laeuft (Laden/Entladen) bzw. ist aus
     return _publish_cmd(d, "function/invoke", {
         "function": "deviceAutomation", "deviceKey": d.get("deviceId", ""),
         "arguments": [{"autoModelProgram": program, "autoModelValue": value,
@@ -1161,6 +1243,30 @@ def _power_watts(d, props):
     return out if out else -inp
 
 
+def _wait_device_ack(d, msgid, ok_info=None):
+    """Auf die Geräte-Quittung zu msgid warten (höchstens ACK_WAIT_S, und nur wenn das Gerät nachweislich
+    Befehle quittiert). Returns (ok, info). Eine Ablehnung (success 0) ist ein Fehler (-> HTTP 502)."""
+    deadline = time.time() + (ACK_WAIT_S if d.get("_ackSeen") else 0.0)
+    while True:
+        with PENDING_LOCK:
+            p = PENDING.get(msgid)
+            acked = bool(p and p["acked"])
+            rejected = bool(p and p.get("rejected"))
+        if rejected:
+            return False, "vom Gerät abgelehnt (success 0, messageId %s)" % msgid
+        if acked:
+            return True, "Befehl bestätigt (messageId %s)" % msgid
+        if time.time() >= deadline:
+            break
+        time.sleep(0.05)
+    with PENDING_LOCK:
+        p = PENDING.get(msgid)
+        puback = bool(p and p["puback"])
+    if puback:
+        return True, "gesendet, kein Geräte-Ack (Wiederholung läuft)"
+    return False, "MQTT-Publish bestätigt, aber kein Geräte-Ack"
+
+
 def _publish_write_wait_ack(d, tail_cmd):
     """Steuer-Write senden und kurz den Geräte-Ack abwarten. Returns (ok, info).
     QoS 1 garantiert nur Broker-PUBACK; erst der Geräte-Ack (messageId) gilt als
@@ -1168,23 +1274,9 @@ def _publish_write_wait_ack(d, tail_cmd):
     ok, info = _publish_cmd(d, tail_cmd[0], tail_cmd[1])
     if not ok:
         return False, info
-    msgid = tail_cmd[1].get("messageId")
     # Nur warten, wenn das Geraet Befehle nachweislich quittiert; sonst blockiert jeder Write
     # den HTTP-Aufruf des Controllers fuer nichts (Timeout-Risiko in Surfers Suite).
-    deadline = time.time() + (2.0 if d.get("_ackSeen") else 0.0)
-    while time.time() < deadline:
-        with PENDING_LOCK:
-            p = PENDING.get(msgid)
-            acked = bool(p and p["acked"])
-        if acked:
-            return True, "Befehl bestätigt (messageId %s)" % msgid
-        time.sleep(0.1)
-    with PENDING_LOCK:
-        p = PENDING.get(msgid)
-        puback = bool(p and p["puback"])
-    if puback:
-        return True, "gesendet, kein Geräte-Ack (Wiederholung läuft)"
-    return False, "MQTT-Publish bestätigt, aber kein Geräte-Ack"
+    return _wait_device_ack(d, tail_cmd[1].get("messageId"))
 
 
 def mqtt_publish_write(d, props):
@@ -1204,13 +1296,19 @@ def mqtt_publish_write(d, props):
                 p["inputLimit"] = max(0, -w)
             return _publish_write_wait_ack(d, ("properties/write", {"properties": p}))
         w = _power_watts(d, props)
-        return mqtt_send_power(d, w)
+        before = d.get("_ctlMsgId")
+        ok, info = mqtt_send_power(d, w)
+        # Laden/Entladen/Stopp: Quittung des letzten Steuerbefehls abwarten (nur bei Geraeten, die quittieren).
+        # Ohne Quittung bleibt es bei 200 mit Hinweis; eine Ablehnung (success 0) wird als Fehler gemeldet.
+        if ok and d.get("_ackSeen") and d.get("_ctlMsgId") not in (None, before):
+            return _wait_device_ack(d, d["_ctlMsgId"])
+        return ok, info
     # sonstige Eigenschaften (minSoc, socSet, gridReverse, gridOffMode ...) 1:1 als properties/write
     res = _publish_write_wait_ack(d, ("properties/write", {"properties": props}))
     # Hyper: HEMS hat eigene SoC-Kopien -> 2 s nach minSoc/socSet-Write fetchHems nachschieben
     if device_kind(d) == "hyper" and any(k in props for k in ("minSoc", "socSet")):
         threading.Timer(2.0, lambda dd=d: _publish_cmd(dd, "function/invoke",
-                                                          {"function": "fetchHems", "arguments": {}})).start()
+                                                          {"function": "fetchHems", "arguments": {}}, ctl=False)).start()
     return res
 
 
