@@ -7,6 +7,8 @@ Bringt **MQTT-Geräte** (Zendure **Hyper 2000** u. a. mit lokalem MQTT) in die
 jedem MQTT-Gerät ein normales „Zendure"-Gerät, das der Controller per HTTP
 ansprechen kann — damit funktionieren Dashboard, Zeitplan, Watchdog, Auswertung.
 
+Hintergrund, Befehle je Gerät und Fehlersuche stehen im [Wiki](https://github.com/3IUN/zendure-shelly-suite-addon-mqtt/wiki).
+
 Enthalten:
 
 - **Einrichtungsassistent (Web-UI, Port 8790)** — öffnet sich beim ersten Start
