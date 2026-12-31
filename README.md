@@ -1,5 +1,7 @@
 # Zendure MQTT Add-on
 
+<p align="center"><img src="docs/addon-bridge.svg" alt="Add-on: Hyper per MQTT über Mosquitto und Bridge zum Controller" width="720"></p>
+
 Bringt **MQTT-Geräte** (Zendure **Hyper 2000** u. a. mit lokalem MQTT) in die
 [Surfer-Suite](https://github.com/surfer1264/Zendure-Stuff): Die Bridge macht aus
 jedem MQTT-Gerät ein normales „Zendure"-Gerät, das der Controller per HTTP
