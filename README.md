@@ -1,4 +1,4 @@
-# Zendure MQTT Add-on
+# Zendure MQTT Add-on – Zendure lokal per MQTT steuern (Hyper 2000, ohne Cloud)
 
 <p align="center"><img src="docs/addon-bridge.svg" alt="Add-on: Hyper per MQTT über Mosquitto und Bridge zum Controller" width="720"></p>
 
